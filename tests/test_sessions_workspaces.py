@@ -249,7 +249,7 @@ class TestEndToEndThreePortals(WorkspaceBase):
         page = self.http.post("/orders", data={
             "merchant_id": "1", "tx_mode": "DELIVERY_APP", "platform": "GrabFood",
             "order_id": "G-E2E-1", "pickup_pin": "1357", "amount_idr": "50000",
-        })
+        }, follow_redirects=True)
         self.assertEqual(page.status_code, 200, page.text)
         self.assertIn("AWAITING_HANDSHAKE", page.text)
         conn = connect(self.db)
@@ -320,7 +320,7 @@ class TestEndToEndThreePortals(WorkspaceBase):
         self.login("tokodemo")
         page = self.http.post("/orders", data={
             "tx_mode": "DIRECT_WALKIN", "platform": "", "order_id": "",
-            "pickup_pin": "", "amount_idr": "20000"})
+            "pickup_pin": "", "amount_idr": "20000"}, follow_redirects=True)
         self.assertEqual(page.status_code, 200)
         pin = re.search(r'id="dynamic-pin"[^>]*>\s*(\d{4})\s*<', page.text).group(1)
         conn = connect(self.db)

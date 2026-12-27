@@ -136,8 +136,9 @@
     <section class="md:col-span-2 bg-white rounded-2xl shadow-sm p-5">
       <h2 class="font-bold text-lg mb-1">Transaksi Baru — Tahap 1 (Kasir)</h2>
       <p class="text-xs text-slate-500 mb-4">PIN dari kasir membuat blok <strong>AWAITING_HANDSHAKE</strong>; minting menunggu konfirmasi Konsumen. Form aplikasi super ringkas — <strong>tanpa input menu</strong>: cukup Order ID, PIN Penjemputan, dan Total Harga Rp dari aplikasi.</p>
-      <form method="post" action="/orders" class="space-y-4" id="pod-form">
+      <form method="post" action="/orders" class="space-y-4" id="pod-form" onsubmit="var b=this.querySelector('button[type=submit]'); if(b){b.disabled=true;b.textContent='Memproses...';}">
         <input type="hidden" name="merchant_id" value="{{ merchant.id }}" />
+        <input type="hidden" name="idempotency_key" value="{{ form.idempotency_key or '' }}" />
         <div>
           <label for="tx_mode" class="block text-sm font-medium mb-1">Mode Transaksi</label>
           <select id="tx_mode" name="tx_mode" required class="w-full border border-slate-300 rounded-xl px-3 py-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500">

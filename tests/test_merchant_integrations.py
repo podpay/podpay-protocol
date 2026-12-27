@@ -270,7 +270,8 @@ class TestWebIntegrations(IntegrationBase):
         # Order GoFood (tanpa input menu apa pun) berhasil.
         ok = self.http.post("/orders", data={
             "tx_mode": "DELIVERY_APP", "platform": "GoFood",
-            "order_id": "GF-OK-1", "pickup_pin": "4821", "amount_idr": "50000"})
+            "order_id": "GF-OK-1", "pickup_pin": "4821", "amount_idr": "50000"},
+            follow_redirects=True)
         self.assertEqual(ok.status_code, 200, ok.text)
         self.assertIn("AWAITING_HANDSHAKE", ok.text)
         self.assertEqual(self.count_orders(merchant["id"]), 1)
@@ -304,7 +305,7 @@ class TestWebIntegrations(IntegrationBase):
         walkin = self.http.post("/orders", data={
             "tx_mode": "DIRECT_WALKIN", "platform": "", "order_id": "",
             "pickup_pin": "", "order_note": "1x Ayam Geprek, es teh 2",
-            "amount_idr": "30000"})
+            "amount_idr": "30000"}, follow_redirects=True)
         self.assertEqual(walkin.status_code, 200, walkin.text)
         self.assertIn("1x Ayam Geprek, es teh 2", walkin.text)  # tampil di hasil
         self.assertIn("Dynamic Counter PIN", walkin.text)

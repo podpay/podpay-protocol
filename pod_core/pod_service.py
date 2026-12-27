@@ -2107,3 +2107,74 @@ def confirm_claim(
         "referral_reward": referral_reward,
         "progress": unlock_progress(user_after, claim_after["role"], claim_after["created_at"], now_dt),
     }
+
+
+def get_order_result(db_path: str | Path, order_id: int, *, merchant_id: int | None = None) -> dict | None:
+    """Ambil hasil order dalam bentuk yang sama dengan create_pod (untuk PRG render)."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        row = conn.execute(
+            """
+            SELECT o.*, m.nama_toko
+            FROM pod_orders o
+            JOIN merchants m ON m.id = o.merchant_id
+            WHERE o.id = ?
+            """,
+            (int(order_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        if merchant_id is not None and int(row["merchant_id"]) != int(merchant_id):
+            return None
+        order = _order_dict(conn, row, with_claims=True)
+        claims = order.get("claims", [])
+        by_role = {c["role"]: c for c in claims}
+        split = {c["role"]: c["token_amount"] for c in claims}
+        return {
+            "order": order,
+            "split": split,
+            "claims": claims,
+            "customer_claim": by_role.get(ROLE_CUSTOMER),
+            "courier_claim": by_role.get(ROLE_COURIER),
+            "merchant_claim": by_role.get(ROLE_MERCHANT),
+            "protocol_claim": by_role.get(ROLE_PROTOCOL),
+            "merchant": get_merchant(db_path, int(row["merchant_id"])),
+        }
+    finally:
+        conn.close()
+
+
+def get_idempotent_order_id(db_path: str | Path, idempotency_key: str, merchant_id: int) -> int | None:
+    key = str(idempotency_key or "").strip()
+    if not key:
+        return None
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT order_id FROM order_idempotency_keys WHERE idempotency_key = ? AND merchant_id = ?",
+            (key, int(merchant_id)),
+        ).fetchone()
+        return int(row["order_id"]) if row else None
+    finally:
+        conn.close()
+
+
+def save_idempotent_order(db_path: str | Path, idempotency_key: str, merchant_id: int, order_id: int) -> None:
+    key = str(idempotency_key or "").strip()
+    if not key:
+        return
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO order_idempotency_keys
+                (idempotency_key, merchant_id, order_id, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (key, int(merchant_id), int(order_id), utcnow_iso()),
+        )
+    finally:
+        conn.close()

@@ -687,13 +687,14 @@ class TestWebApp(PodTestBase):
         self._login_demo_merchant()
         form = {"tx_mode": "DELIVERY_APP", "platform": "GoFood", "order_id": "GF-FORM-1",
                 "pickup_pin": "4821", "amount_idr": "50000"}
-        page = self.http.post("/orders", data=form)
+        page = self.http.post("/orders", data=form, follow_redirects=True)
         self.assertEqual(page.status_code, 200)
         self.assertIn("AWAITING_HANDSHAKE", page.text)
         self.assertIn('id="qr-customer"', page.text)
         self.assertIn('id="qr-courier"', page.text)
         self.assertIn("POD-CUST-", page.text)
 
+        # kirim ulang data bisnis yang sama tanpa idempotency key -> ditolak duplikat
         dup = self.http.post("/orders", data=form)
         self.assertEqual(dup.status_code, 409)
         self.assertEqual(self.count("pod_orders"), 1)
@@ -703,7 +704,7 @@ class TestWebApp(PodTestBase):
         page = self.http.post("/orders", data={
             "tx_mode": "DIRECT_WALKIN", "platform": "", "order_id": "",
             "pickup_pin": "", "amount_idr": "25000",
-        })
+        }, follow_redirects=True)
         self.assertEqual(page.status_code, 200)
         self.assertIn("PODPAY_WALKIN", page.text)
         self.assertIn('id="dynamic-pin"', page.text)

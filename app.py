@@ -28,6 +28,7 @@ import hashlib
 import hmac
 import json
 import os
+import uuid
 import time
 from pathlib import Path
 
@@ -286,6 +287,9 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
                         request.url_for("claim_page", claim_code=claim["claim_code"])
                     )
         user = current_user(request)
+        form_data = dict(form or {})
+        if not form_data.get("idempotency_key"):
+            form_data["idempotency_key"] = uuid.uuid4().hex
         return {
             "request": request,
             "current_user": user,
@@ -305,7 +309,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             "result": result,
             "error": error,
             "success": success,
-            "form": form or {},
+            "form": form_data,
             **referral_context(user),
         }
 
@@ -427,7 +431,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
     # Ruang Kerja Toko (/merchant) — guard: merchant
     # ------------------------------------------------------------------
     @app.get("/merchant", name="merchant_workspace")
-    def merchant_workspace(request: Request):
+    def merchant_workspace(request: Request, created_order_id: int | None = None):
         user, blocked = guard_role(request, "merchant")
         if blocked is not None:
             return blocked
@@ -438,8 +442,11 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
                 home_context(request, error="Akun merchant ini belum memiliki profil toko. Daftar ulang sebagai Merchant."),
                 status_code=400,
             )
+        result = None
+        if created_order_id is not None:
+            result = pod_service.get_order_result(resolved_db, created_order_id, merchant_id=merchant["id"])
         return templates.TemplateResponse(
-            request, "merchant.html", merchant_context(request, merchant)
+            request, "merchant.html", merchant_context(request, merchant, result=result)
         )
 
     @app.post("/orders", name="create_order")
@@ -452,6 +459,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
         pickup_pin: str = Form(""),
         order_note: str = Form(""),
         amount_idr: str = Form(...),
+        idempotency_key: str = Form(""),
     ):
         user, blocked = guard_role(request, "merchant")
         if blocked is not None:
@@ -469,7 +477,20 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             "tx_mode": tx_mode, "platform": platform,
             "order_id": order_id, "pickup_pin": pickup_pin,
             "order_note": order_note, "amount_idr": amount_idr,
+            "idempotency_key": idempotency_key,
         }
+
+        # Idempotency: kiriman ulang key yang sama (double-click/retry/refresh)
+        # tidak membuat blok baru, cukup redirect ke order yang sudah dibuat.
+        existing_order_id = pod_service.get_idempotent_order_id(
+            resolved_db, idempotency_key, merchant_id
+        )
+        if existing_order_id is not None:
+            return RedirectResponse(
+                url=f"/merchant?created_order_id={existing_order_id}",
+                status_code=303,
+            )
+
         try:
             try:
                 amount_value = int(str(amount_idr).strip())
@@ -492,10 +513,34 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
                 merchant_context(request, own_merchant, error=str(exc), form=form_values),
                 status_code=_error_status(exc),
             )
-        return templates.TemplateResponse(
-            request, "merchant.html",
-            merchant_context(request, own_merchant, result=result),
+
+        created_order_id = result["order"]["id"]
+        pod_service.save_idempotent_order(
+            resolved_db, idempotency_key, merchant_id, created_order_id
         )
+        # PRG: setelah sukses redirect ke GET agar refresh (F5) tidak membuat order baru.
+        return RedirectResponse(
+            url=f"/merchant?created_order_id={created_order_id}",
+            status_code=303,
+        )
+
+    @app.get("/orders/{order_id}", name="order_detail")
+    def order_detail(request: Request, order_id: int):
+        user, blocked = guard_role(request, "merchant")
+        if blocked is not None:
+            return blocked
+        own_merchant = pod_service.get_merchant_for_user(resolved_db, user["id"])
+        if own_merchant is None:
+            return RedirectResponse(url="/", status_code=303)
+        result = pod_service.get_order_result(resolved_db, order_id, merchant_id=own_merchant["id"])
+        if result is None:
+            return templates.TemplateResponse(
+                request, "merchant.html",
+                merchant_context(request, own_merchant, error="Order tidak ditemukan atau bukan milik toko ini."),
+                status_code=404,
+            )
+        # Aman: redirect ke halaman merchant dengan created_order_id agar rendering konsisten (PRG-friendly).
+        return RedirectResponse(url=f"/merchant?created_order_id={order_id}", status_code=303)
 
     @app.post("/merchant/integrations", name="merchant_integration_form")
     def merchant_integration_form(

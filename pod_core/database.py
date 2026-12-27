@@ -130,6 +130,15 @@ CREATE TABLE IF NOT EXISTS referral_rewards (
 );
 """
 
+ORDER_IDEMPOTENCY_TABLE_DDL = """
+CREATE TABLE IF NOT EXISTS order_idempotency_keys (
+    idempotency_key TEXT PRIMARY KEY,
+    merchant_id     INTEGER NOT NULL REFERENCES merchants(id),
+    order_id        INTEGER,
+    created_at      TEXT    NOT NULL
+);
+"""
+
 ANNOUNCEMENT_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS announcements (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -229,6 +238,7 @@ CREATE TABLE IF NOT EXISTS merchants (
         + INTEGRATION_TABLE_DDL
         + COURIER_INTEGRATION_TABLE_DDL
         + REFERRAL_REWARD_TABLE_DDL
+        + ORDER_IDEMPOTENCY_TABLE_DDL
         + ANNOUNCEMENT_TABLE_DDL
         + INDEX_DDL
     )
