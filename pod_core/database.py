@@ -106,6 +106,60 @@ CREATE TABLE IF NOT EXISTS merchant_integrations (
 );
 """
 
+ANNOUNCEMENT_TABLE_DDL = """
+CREATE TABLE IF NOT EXISTS announcements (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    category    TEXT    NOT NULL,
+    title       TEXT    NOT NULL,
+    body        TEXT    NOT NULL,
+    is_pinned   INTEGER NOT NULL DEFAULT 0 CHECK (is_pinned IN (0, 1)),
+    created_at  TEXT    NOT NULL
+);
+"""
+
+# Pengumuman awal Mading Digital (PODPAY Bulletin) di halaman depan.
+DEMO_ANNOUNCEMENTS = [
+    {
+        "category": "Program Ekosistem",
+        "title": "Program Genesis Merchant Staking Rp100rb untuk UMKM",
+        "body": (
+            "Semua toko baru langsung aktif di Tier 1 Starter: staking awal "
+            "Rp100.000 dengan Kuota Harian Rp300.000 (3x staking). Butuh kuota "
+            "lebih besar? Top-up staking mulai Rp50.000 dari Ruang Kerja Toko — "
+            "kuota harian naik otomatis 3x lipat dan tier mitramu (Starter, "
+            "Growing, Super) langsung bertambah."
+        ),
+        "is_pinned": 0,
+    },
+    {
+        "category": "Panduan Kurir",
+        "title": "Panduan Klaim Bonus Pengantaran Kurir",
+        "body": (
+            "Pindai QR penjemputan dari kasir, buka Ruang Kerja Kurir, lalu "
+            "masukkan Kode Klaim dan PIN aplikasi yang sama. Bagian kurir "
+            "sebesar 30% akan ter-mint begitu konsumen mengonfirmasi, dan "
+            "bertambah sebagai pengantaran tervalidasi menuju unlock 10x "
+            "pengantaran (atau 30 hari). Semakin konsisten mengantar, "
+            "semakin cepat tokenmu terbuka."
+        ),
+        "is_pinned": 0,
+    },
+    {
+        "category": "Panduan Protokol",
+        "title": "Cara Kerja 2-Step Handshake",
+        "body": (
+            "Tahap 1: kasir memasukkan PIN aplikasi (atau Dynamic PIN walk-in) "
+            "sehingga blok berstatus AWAITING_HANDSHAKE dan kuota staking toko "
+            "ter-reservasi. Tahap 2: konsumen memindai QR, memilih akun, dan "
+            "memasukkan PIN yang sama — blok berubah menjadi CONFIRMED_MINTED, "
+            "token terbagi (split) dan buktinya dicatat ke Solana Devnet. "
+            "Tanpa konfirmasi sampai batas waktu (3 menit walk-in, 15 menit "
+            "aplikasi), blok otomatis EXPIRED."
+        ),
+        "is_pinned": 1,
+    },
+]
+
 USER_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS users (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -148,6 +202,7 @@ CREATE TABLE IF NOT EXISTS merchants (
         + f"CREATE TABLE IF NOT EXISTS pod_orders ({_POD_ORDERS_COLUMNS});\n"
         + f"CREATE TABLE IF NOT EXISTS claims ({_CLAIMS_COLUMNS});\n"
         + INTEGRATION_TABLE_DDL
+        + ANNOUNCEMENT_TABLE_DDL
         + INDEX_DDL
     )
 
@@ -328,6 +383,21 @@ def _seed_demo_users(conn: sqlite3.Connection) -> None:
         )
 
 
+def _seed_announcements(conn: sqlite3.Connection) -> None:
+    """Seed 3 pengumuman awal PODPAY Bulletin bila tabel masih kosong."""
+    if conn.execute("SELECT COUNT(*) FROM announcements").fetchone()[0] > 0:
+        return
+    now = utcnow_iso()
+    for ann in DEMO_ANNOUNCEMENTS:
+        conn.execute(
+            """
+            INSERT INTO announcements (category, title, body, is_pinned, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (ann["category"], ann["title"], ann["body"], ann["is_pinned"], now),
+        )
+
+
 def init_db(db_path: str | Path | None = None) -> Path:
     """Buat tabel bila belum ada, migrasi bila perlu, seed merchant & akun demo."""
     path = Path(db_path) if db_path is not None else default_db_path()
@@ -368,6 +438,7 @@ def init_db(db_path: str | Path | None = None) -> Path:
             )
 
         _seed_demo_integrations(conn)
+        _seed_announcements(conn)
     finally:
         conn.close()
     return path

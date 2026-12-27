@@ -360,6 +360,10 @@ claims (
   unlock_requirement TEXT, recipient_name_or_wallet TEXT,
   claimed_at TEXT, created_at TEXT
 )
+announcements (
+  id INTEGER PK, category TEXT, title TEXT, body TEXT,
+  is_pinned INTEGER (0/1), created_at TEXT   -- Mading Digital halaman depan
+)
 ```
 
 **Migrasi otomatis**: DB Fase 1 yang sudah ada direbuild oleh `init_db`
@@ -368,13 +372,15 @@ claims (
 di-seed. Tidak ada data yang dibuang. Upgrade integrasi hanya
 menambahkan tabel `merchant_integrations` + kolom `pod_orders.order_note`
 di DB yang sudah ada (tanpa rebuild), plus seed outlet demo untuk
-merchant bawaan bila belum ada baris integrasi baginya.
+merchant bawaan bila belum ada baris integrasi baginya. Tabel
+`announcements` (PODPAY Bulletin) ditambahkan dengan cara yang sama,
+ter-seed 3 pengumuman awal bila tabel kosong.
 
 ## 8. Antarmuka & Rute
 
 | Rute | Fungsi |
 |---|---|
-| `GET /` | **Halaman Depan / Pintu Masuk Terpadu**: profil PODPAY, ringkasan 5 Pilar, statistik rantai live, tombol publik ke `/explorer`, 3 tab login demo per peran + form Daftar Akun Baru |
+| `GET /` | **Halaman Depan / Pintu Masuk Terpadu + Live Ecosystem Board**: ticker Nilai Acuan Voucher (1 POD = Rp1.000), Era Halving aktif + progres ke halving berikutnya, Merchant Aktif & validitas rantai; profil PODPAY & 5 Pilar; **PODPAY Bulletin** (tabel `announcements`, 3 pengumuman awal ter-seed); **Live Feed** 5 blok `CONFIRMED_MINTED` terbaru (blok, toko, mode, total POD) + tombol `/explorer`; statistik live; 3 tab login demo + form Daftar |
 | `POST /register` · `POST /login` · `GET\|POST /logout` | Daftar akun (wallet unik + profil merchant bila Merchant) / login demo / keluar — sesi signed HttpOnly cookie |
 | `GET /merchant` | **Ruang Kerja Toko** (guard merchant): kartu Integrasi Delivery App (sakelar + ID/Nama Outlet), form kasir ringkas tanpa menu (pil hanya platform aktif), Dynamic PIN + countdown walk-in, QR, meteran kuota, saldo Toko |
 | `POST /merchant/integrations` | Form handler aktif/nonaktifkan GoFood/GrabFood/ShopeeFood milik toko yang login |

@@ -241,6 +241,11 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
                 for role in ("merchant", "courier", "customer")
             },
             "user_count": len(pod_service.list_users(resolved_db)),
+            "pod_reference_idr": pod_service.POD_REFERENCE_IDR,
+            "halving": pod_service.halving_status(stats["total"]),
+            "merchant_active_count": pod_service.count_active_merchants(resolved_db),
+            "announcements": pod_service.list_announcements(resolved_db, limit=5),
+            "live_feed": pod_service.list_live_feed(resolved_db, limit=5),
             "error": error,
             "success": success,
             "form": form or {},

@@ -154,7 +154,18 @@ Unlock** terpenuhi: Konsumen ≥5x transaksi **dan** akumulasi belanja
 ### Sistem Akun 3 Peran & Halaman Depan Terpadu
 
 - Halaman depan (`/`) menampilkan profil PODPAY, ringkasan 5 Pilar,
-  statistik rantai live, dan tombol publik ke `/explorer` **tanpa login**.
+  statistik rantai live, dan tombol publik ke `/explorer` **tanpa login** —
+  sekaligus berfungsi sebagai **Live Ecosystem Board**: ticker Nilai Acuan
+  Voucher (**1 POD = Rp1.000**), **Era Halving aktif** beserta progres
+  menuju halving berikutnya, jumlah **Merchant Aktif**, dan validitas
+  rantai blok.
+- **Mading Digital PODPAY Bulletin** di halaman depan memuat pengumuman
+  ekosistem dari tabel `announcements` (ter-seed 3 pengumuman awal:
+  Program Genesis Merchant Staking Rp100rb untuk UMKM, Panduan Klaim
+  Bonus Pengantaran Kurir, dan Cara Kerja 2-Step Handshake), serta
+  **Live Feed** berisi 5 blok `CONFIRMED_MINTED` terbaru (nomor blok,
+  nama toko, mode transaksi, total POD yang dibagikan) dengan tombol
+  menuju PODPAY Scan (`/explorer`).
 - Tiga tab masuk peran (Toko/Merchant, Kurir/Courier, Konsumen/Customer)
   dengan login cepat akun demo, plus **form Daftar Akun Baru** (Nama
   Lengkap, Username/No. HP, Peran, Nama Toko khusus Merchant) yang

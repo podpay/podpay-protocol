@@ -120,6 +120,8 @@ def tier_for_staking(saldo_staking_idr: int) -> dict:
 
 MIN_AMOUNT_IDR = 10_000
 IDR_PER_POD = 1_000
+# Nilai Acuan Voucher PODPAY yang ditampilkan di ticker halaman depan.
+POD_REFERENCE_IDR = IDR_PER_POD  # 1 POD = Rp1.000
 HALVING_INTERVAL = 100  # blok; tiap interval total mint dasar separuhnya
 
 WALKIN_TTL_SECONDS = 180        # Dynamic Counter PIN berlaku 3 menit
@@ -1152,6 +1154,98 @@ def claim_page_data(db_path: str | Path, claim_code: str, user_id: int | None = 
             "selected_user": selected,
             "progress": progress,
         }
+    finally:
+        conn.close()
+
+
+def halving_status(latest_block_number: int) -> dict:
+    """Status era halving aktif untuk ticker halaman depan.
+
+    Era 1 berlaku untuk blok 1-100 (mint rate 100%), era 2 untuk
+    blok 101-200 (50%), dan seterusnya — konsisten dengan `mint_total`
+    yang memakai `block_number` blok berikutnya yang akan di-mint.
+    """
+    latest = max(0, int(latest_block_number or 0))
+    next_block = latest + 1
+    era = ((next_block - 1) // HALVING_INTERVAL) + 1
+    rate = 100 / (2 ** (era - 1))
+    blocks_into_era = (next_block - 1) % HALVING_INTERVAL
+    blocks_remaining = HALVING_INTERVAL - blocks_into_era
+    return {
+        "era": era,
+        "mint_rate_percent": int(rate) if float(rate).is_integer() else rate,
+        "latest_block": latest,
+        "next_block": next_block,
+        "blocks_into_era": blocks_into_era,
+        "blocks_remaining": blocks_remaining,
+        "halving_interval": HALVING_INTERVAL,
+        "next_halving_at_block": next_block + blocks_remaining,
+        "progress_percent": round(100.0 * blocks_into_era / HALVING_INTERVAL, 1),
+    }
+
+
+def count_active_merchants(db_path: str | Path) -> int:
+    """Merchant aktif = profil merchants yang terhubung ke akun users."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        return conn.execute(
+            "SELECT COUNT(*) FROM merchants WHERE user_id IS NOT NULL"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def list_announcements(db_path: str | Path, limit: int = 5) -> list[dict]:
+    """Pengumuman Mading Digital PODPAY Bulletin (pinned lebih dulu)."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT * FROM announcements
+            ORDER BY is_pinned DESC, created_at DESC, id DESC
+            LIMIT ?
+            """,
+            (int(limit),),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def list_live_feed(db_path: str | Path, limit: int = 5) -> list[dict]:
+    """Blok CONFIRMED_MINTED terbaru untuk Live Feed halaman depan.
+
+    Setiap entri memuat nama toko, mode transaksi, dan total POD yang
+    dibagikan (`total_pod_distributed` = jumlah seluruh split blok itu).
+    """
+    expire_stale_orders(db_path)
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT o.*, m.nama_toko
+            FROM pod_orders o
+            JOIN merchants m ON m.id = o.merchant_id
+            WHERE o.handshake_status = 'CONFIRMED_MINTED'
+            ORDER BY o.block_number DESC, o.id DESC
+            LIMIT ?
+            """,
+            (int(limit),),
+        ).fetchall()
+        feed = []
+        for row in rows:
+            block = _order_dict(conn, row, with_claims=True)
+            block["total_pod_distributed"] = sum(
+                c["token_amount"] for c in block.get("claims", [])
+            )
+            sig = block.get("solana_tx_sig")
+            block["solscan_url"] = (
+                f"https://solscan.io/tx/{sig}?cluster=devnet" if sig else None
+            )
+            feed.append(block)
+        return feed
     finally:
         conn.close()
 
