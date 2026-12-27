@@ -143,6 +143,12 @@ UNLOCK_REQUIREMENT_TEXT = {
     ROLE_PROTOCOL: "Token protokol — terkunci mengikuti kebijakan protokol",
 }
 
+# Referral anti-inflasi: 2% dari total mint transaksi, dipotong dari porsi
+# Kas Protokol saat order CONFIRMED_MINTED. Tidak ada token saat pendaftaran.
+REFERRAL_BONUS_PERCENT = 2
+REFERRAL_STATUS_LOCKED = "LOCKED"
+REFERRAL_STATUS_UNLOCKED = "UNLOCKED"
+
 
 # ---------------------------------------------------------------------------
 # Error domain
@@ -627,6 +633,15 @@ def _unique_wallet(conn: sqlite3.Connection) -> str:
     raise PodError("Gagal membuat wallet Devnet unik.")  # pragma: no cover
 
 
+def normalize_referral_code(value: str | None) -> str | None:
+    """Normalisasi kode referral (handle pengajak). Kosong -> None."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    code = normalize_handle(raw)
+    return code or None
+
+
 def register_user(
     db_path: str | Path,
     *,
@@ -634,8 +649,15 @@ def register_user(
     username_or_phone: str,
     role: str,
     shop_name: str | None = None,
+    referral_code: str | None = None,
 ) -> dict:
     """Daftarkan akun baru: users + wallet unik (+ profil merchant bila Merchant).
+
+    ``referral_code`` opsional berupa handle pengajak (mis. ``@tokodemo``).
+    Mendaftar memakai referral memberi **0 POD** (anti-inflasi). Bonus 2%
+    hanya cair saat pengguna yang diajak terlibat dalam transaksi yang
+    lolos Handshake ``CONFIRMED_MINTED`` (dipotong dari porsi Kas Protokol).
+    Self-referral ditolak.
 
     Merchant baru otomatis mendapat profil toko dengan staking awal UMKM
     ramah-pemula Rp100.000 dan Kuota Harian 3x staking (Rp300.000/hari,
@@ -654,6 +676,9 @@ def register_user(
         raise ValidationError("Nama Toko wajib diisi untuk peran Merchant.")
     if len(shop) > 80:
         raise ValidationError("Nama Toko terlalu panjang (maks. 80 karakter).")
+    ref_code = normalize_referral_code(referral_code)
+    if ref_code is not None and ref_code == handle:
+        raise ValidationError("Kode referral tidak valid: kamu tidak bisa mengajak diri sendiri (self-referral ditolak).")
 
     conn = connect(db_path)
     try:
@@ -664,15 +689,24 @@ def register_user(
             raise UsernameTakenError(
                 f"Username/No. HP @{handle} sudah terdaftar. Pakai yang lain atau masuk sebagai akun demo."
             )
+        referred_by_user_id = None
+        if ref_code is not None:
+            ref_row = conn.execute("SELECT id, handle FROM users WHERE handle = ?", (ref_code,)).fetchone()
+            if ref_row is None:
+                conn.execute("ROLLBACK")
+                raise ValidationError(
+                    f"Kode referral @{ref_code} tidak ditemukan. Gunakan handle pengajak yang valid (mis. @tokodemo)."
+                )
+            referred_by_user_id = int(ref_row["id"])
         wallet = _unique_wallet(conn)
         now = utcnow_iso()
         cursor = conn.execute(
             """
             INSERT INTO users (name, handle, role, wallet_devnet, tx_count,
-                               total_spend_idr, created_at)
-            VALUES (?, ?, ?, ?, 0, 0, ?)
+                               total_spend_idr, referred_by_user_id, created_at)
+            VALUES (?, ?, ?, ?, 0, 0, ?, ?)
             """,
-            (name, handle, role_c, wallet, now),
+            (name, handle, role_c, wallet, referred_by_user_id, now),
         )
         user_id = cursor.lastrowid
         merchant_profile = None
@@ -1092,6 +1126,134 @@ def _assert_courier_integration_active(conn: sqlite3.Connection, user_id: int, c
         )
 
 
+# ---------------------------------------------------------------------------
+# Referral anti-inflasi (2% dari total mint, dipotong dari porsi Kas Protokol)
+# ---------------------------------------------------------------------------
+def compute_referral_bonus(token_total: int) -> int:
+    """2% dari total mint transaksi (integer, floor)."""
+    return max(0, (int(token_total) * REFERRAL_BONUS_PERCENT) // 100)
+
+
+def _apply_referral_reward_on_mint(
+    conn: sqlite3.Connection,
+    *,
+    order_row: sqlite3.Row | dict,
+    confirming_user_id: int,
+    now_iso: str,
+) -> dict | None:
+    """Berikan bonus referral 2% saat order menjadi CONFIRMED_MINTED.
+
+    Anti-inflasi: bonus dipotong dari porsi Kas Protokol claim order ini,
+    sehingga total suplai ter-mint tetap 100%. Hanya dibuat bila konfirmer
+    memiliki referrer dan porsi protokol cukup.
+    """
+    user_row = conn.execute(
+        "SELECT id, referred_by_user_id FROM users WHERE id = ?",
+        (int(confirming_user_id),),
+    ).fetchone()
+    if user_row is None or user_row["referred_by_user_id"] is None:
+        return None
+    referrer_id = int(user_row["referred_by_user_id"])
+    referred_id = int(user_row["id"])
+    if referrer_id == referred_id:
+        return None  # safety: self-referral never rewarded
+
+    # Hindari duplikasi untuk order yang sama.
+    existing = conn.execute(
+        "SELECT id FROM referral_rewards WHERE referred_user_id = ? AND order_id = ?",
+        (referred_id, int(order_row["id"])),
+    ).fetchone()
+    if existing is not None:
+        return None
+
+    total_mint = mint_total(order_row["amount_idr"], order_row["block_number"])
+    bonus = compute_referral_bonus(total_mint)
+    if bonus <= 0:
+        return None
+
+    proto = conn.execute(
+        "SELECT id, token_amount FROM claims WHERE pod_order_id = ? AND role = 'protocol'",
+        (int(order_row["id"]),),
+    ).fetchone()
+    if proto is None or int(proto["token_amount"]) < bonus:
+        return None
+
+    new_proto_amount = int(proto["token_amount"]) - bonus
+    if new_proto_amount > 0:
+        conn.execute("UPDATE claims SET token_amount = ? WHERE id = ?", (new_proto_amount, proto["id"]))
+    else:
+        # habis tepat 2% (edge kecil) — hapus baris protocol agar total tetap sama
+        conn.execute("DELETE FROM claims WHERE id = ?", (proto["id"],))
+
+    cur = conn.execute(
+        """
+        INSERT INTO referral_rewards
+            (referrer_user_id, referred_user_id, order_id, token_amount, status, created_at)
+        VALUES (?, ?, ?, ?, 'LOCKED', ?)
+        """,
+        (referrer_id, referred_id, int(order_row["id"]), bonus, now_iso),
+    )
+    return {
+        "id": cur.lastrowid,
+        "referrer_user_id": referrer_id,
+        "referred_user_id": referred_id,
+        "order_id": int(order_row["id"]),
+        "token_amount": bonus,
+        "status": REFERRAL_STATUS_LOCKED,
+        "created_at": now_iso,
+    }
+
+
+def list_referral_rewards(db_path: str | Path, referrer_user_id: int) -> list[dict]:
+    """Riwayat bonus referral yang diterima seorang pengajak."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT rr.*, u.name AS referred_name, u.handle AS referred_handle,
+                   o.order_id AS order_code, o.platform, o.amount_idr, o.block_number,
+                   o.handshake_status
+            FROM referral_rewards rr
+            JOIN users u ON u.id = rr.referred_user_id
+            JOIN pod_orders o ON o.id = rr.order_id
+            WHERE rr.referrer_user_id = ?
+            ORDER BY rr.id DESC
+            """,
+            (int(referrer_user_id),),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def referral_stats(db_path: str | Path, referrer_user_id: int) -> dict:
+    """Statistik referral untuk kartu dashboard."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        invited = conn.execute(
+            "SELECT COUNT(*) FROM users WHERE referred_by_user_id = ?",
+            (int(referrer_user_id),),
+        ).fetchone()[0]
+        rows = conn.execute(
+            "SELECT token_amount, status FROM referral_rewards WHERE referrer_user_id = ?",
+            (int(referrer_user_id),),
+        ).fetchall()
+        total = sum(int(r["token_amount"]) for r in rows)
+        locked = sum(int(r["token_amount"]) for r in rows if r["status"] == REFERRAL_STATUS_LOCKED)
+        unlocked = sum(int(r["token_amount"]) for r in rows if r["status"] == REFERRAL_STATUS_UNLOCKED)
+        return {
+            "invited_count": int(invited),
+            "reward_count": len(rows),
+            "bonus_total": total,
+            "bonus_locked": locked,
+            "bonus_unlocked": unlocked,
+        }
+    finally:
+        conn.close()
+
+
 def topup_staking(db_path: str | Path, *, merchant_id: int, amount_idr) -> dict:
     """Top-up staking satu merchant: saldo += amount, kuota harian += 3x amount.
 
@@ -1179,21 +1341,47 @@ def list_user_claims(
 
 
 def user_token_summary(db_path: str | Path, user_id: int) -> dict:
-    """Saldo token satu akun dari claim-claimnya.
+    """Saldo token satu akun dari claim-claimnya + bonus referral.
 
-    ``total/confirmed`` hanya menghitung claim pada blok CONFIRMED_MINTED;
-    ``pending`` adalah bagian yang terikat pada blok AWAITING_HANDSHAKE.
+    ``tx_confirmed_total`` = POD dari transaksi (claim pada blok CONFIRMED_MINTED).
+    ``referral_bonus_total`` = POD dari bonus referral (2% protocol-funded).
+    ``grand_total_minted`` = total keseluruhan POD ter-mint (tx + referral).
+    ``pending_total`` = bagian terikat blok AWAITING_HANDSHAKE (belum ter-mint).
+    Field lama (confirmed_total/locked/unlocked/pending_total) dipertahankan
+    untuk kompatibilitas.
     """
     claims = list_user_claims(db_path, user_id)
     confirmed = [c for c in claims if c["handshake_status"] == STATUS_CONFIRMED]
     pending = [c for c in claims if c["handshake_status"] == STATUS_AWAITING]
+    tx_confirmed_total = sum(c["token_amount"] for c in confirmed)
+    locked = sum(c["token_amount"] for c in confirmed if c["status"] == "locked")
+    unlocked = sum(c["token_amount"] for c in confirmed if c["status"] == "unlocked")
+
+    ref = referral_stats(db_path, user_id)
+    referral_bonus_total = ref["bonus_total"]
+    referral_locked = ref["bonus_locked"]
+    referral_unlocked = ref["bonus_unlocked"]
+
     return {
-        "confirmed_total": sum(c["token_amount"] for c in confirmed),
-        "locked": sum(c["token_amount"] for c in confirmed if c["status"] == "locked"),
-        "unlocked": sum(c["token_amount"] for c in confirmed if c["status"] == "unlocked"),
+        # kompatibilitas lama
+        "confirmed_total": tx_confirmed_total,
+        "locked": locked,
+        "unlocked": unlocked,
         "pending_total": sum(c["token_amount"] for c in pending),
         "claim_count": len(claims),
         "confirmed_count": len(confirmed),
+        # rincian baru
+        "tx_confirmed_total": tx_confirmed_total,
+        "tx_locked": locked,
+        "tx_unlocked": unlocked,
+        "referral_bonus_total": referral_bonus_total,
+        "referral_locked": referral_locked,
+        "referral_unlocked": referral_unlocked,
+        "grand_total_minted": tx_confirmed_total + referral_bonus_total,
+        "grand_locked": locked + referral_locked,
+        "grand_unlocked": unlocked + referral_unlocked,
+        "referral_invited_count": ref["invited_count"],
+        "referral_reward_count": ref["reward_count"],
     }
 
 
@@ -1870,6 +2058,7 @@ def confirm_claim(
             )
 
         minted = False
+        referral_reward = None
         if claim_now["role"] == ROLE_CUSTOMER and order_now["handshake_status"] == STATUS_AWAITING:
             conn.execute(
                 """
@@ -1888,6 +2077,11 @@ def confirm_claim(
                   AND claimed_at IS NULL
                 """,
                 (now_iso, order_now["id"]),
+            )
+            # Referral anti-inflasi 2%: dipotong dari porsi Kas Protokol,
+            # diberikan ke pengajak user yang mengonfirmasi (jika ada).
+            referral_reward = _apply_referral_reward_on_mint(
+                conn, order_row=order_now, confirming_user_id=int(user_id), now_iso=now_iso,
             )
             minted = True
 
@@ -1910,5 +2104,6 @@ def confirm_claim(
         "claim": claim_after,
         "user": user_after,
         "minted": minted,
+        "referral_reward": referral_reward,
         "progress": unlock_progress(user_after, claim_after["role"], claim_after["created_at"], now_dt),
     }

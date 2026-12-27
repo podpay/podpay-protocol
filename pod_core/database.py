@@ -118,6 +118,18 @@ CREATE TABLE IF NOT EXISTS courier_integrations (
 );
 """
 
+REFERRAL_REWARD_TABLE_DDL = """
+CREATE TABLE IF NOT EXISTS referral_rewards (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    referrer_user_id  INTEGER NOT NULL REFERENCES users(id),
+    referred_user_id  INTEGER NOT NULL REFERENCES users(id),
+    order_id          INTEGER NOT NULL REFERENCES pod_orders(id),
+    token_amount      INTEGER NOT NULL CHECK (token_amount > 0),
+    status            TEXT    NOT NULL DEFAULT 'LOCKED' CHECK (status IN ('LOCKED', 'UNLOCKED')),
+    created_at        TEXT    NOT NULL
+);
+"""
+
 ANNOUNCEMENT_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS announcements (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -181,6 +193,7 @@ CREATE TABLE IF NOT EXISTS users (
     wallet_devnet    TEXT,
     tx_count         INTEGER NOT NULL DEFAULT 0 CHECK (tx_count >= 0),
     total_spend_idr  INTEGER NOT NULL DEFAULT 0 CHECK (total_spend_idr >= 0),
+    referred_by_user_id INTEGER REFERENCES users(id),
     created_at       TEXT    NOT NULL
 );
 """
@@ -215,6 +228,7 @@ CREATE TABLE IF NOT EXISTS merchants (
         + f"CREATE TABLE IF NOT EXISTS claims ({_CLAIMS_COLUMNS});\n"
         + INTEGRATION_TABLE_DDL
         + COURIER_INTEGRATION_TABLE_DDL
+        + REFERRAL_REWARD_TABLE_DDL
         + ANNOUNCEMENT_TABLE_DDL
         + INDEX_DDL
     )
@@ -348,6 +362,12 @@ def _ensure_order_note_column(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE pod_orders ADD COLUMN order_note TEXT")
 
 
+def _ensure_user_referral_column(conn: sqlite3.Connection) -> None:
+    """Migrasi aman: tambah referred_by_user_id ke users jika belum ada."""
+    if "referred_by_user_id" not in _column_names(conn, "users"):
+        conn.execute("ALTER TABLE users ADD COLUMN referred_by_user_id INTEGER REFERENCES users(id)")
+
+
 # Outlet demo untuk merchant bawaan (id=1) agar kasir demo langsung bisa
 # bertransaksi delivery. Merchant yang mendaftar sendiri mulai dari nol
 # (semua platform nonaktif) dan mengaktifkannya dari kartu Integrasi.
@@ -451,6 +471,7 @@ def init_db(db_path: str | Path | None = None) -> Path:
         _migrate_legacy(conn)
         _ensure_merchant_user_column(conn)
         _ensure_order_note_column(conn)
+        _ensure_user_referral_column(conn)
         if "user_id" in _column_names(conn, "claims"):
             conn.execute(USER_INDEX_DDL)
 

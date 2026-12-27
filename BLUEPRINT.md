@@ -279,6 +279,18 @@ dibatasi aturan ini.
 (kode driver demo). Akun kurir yang mendaftar sendiri mulai dari nol
 (semua nonaktif) dan harus mengaktifkan aplikasinya sendiri.
 
+### 4.3 Referral Anti-Inflasi (2% Protocol-Funded)
+
+Tabel `referral_rewards` mencatat bonus referral. `users.referred_by_user_id` (diisi saat daftar via `referral_code`/handle pengajak, mis. `@tokodemo`; parameter URL `/?ref=@handle` mengisi otomatis form daftar). Validasi: kode harus ada, **self-referral ditolak**.
+
+**Aturan anti-inflasi (zero extra supply):**
+- Mendaftar memakai referral memberi **0 POD**.
+- Bonus hanya cair saat pengguna yang diajak terlibat dalam transaksi yang lolos Handshake CONFIRMED_MINTED.
+- Bonus = 2% dari total mint (`mint_total`), dipotong dari porsi Kas Protokol (Delivery 5% -> 3% protokol + 2% pengajak; Walk-in/Self Pick-Up 10% -> 8% protokol + 2% pengajak).
+- Total suplai ter-mint tetap 100%. Baris claim protocol dikurangi sebesar bonus; reward dicatat di `referral_rewards` (LOCKED).
+
+**UI**: `/` menerima `?ref=@handle` untuk pra-isi Kode Referral. Ruang Kerja `/merchant`, `/courier`, `/customer` menampilkan kartu Program Referral Ekosistem (Bonus 2% Tanpa Inflasi) (kode/link undangan `https://podpay.id/?ref=@handle` + salin cepat, jumlah mitra diajak, riwayat bonus) dan rincian saldo (1) POD Transaksi, (2) POD Bonus Referral, (3) Total POD Ter-mint + Terkunci/Terbuka/Menunggu Handshake.
+
 **Merchant Staking** tidak berubah dari Fase 1: nominal tiap blok
 **ter-reservasi** dari kuota harian sejak Tahap 1
 (`kuota_terpakai_idr += amount`, reset harian UTC). Saat blok EXPIRED,
@@ -350,7 +362,8 @@ yang bisa diverifikasi di Solscan.
 users (
   id INTEGER PK, name TEXT, handle TEXT UNIQUE,
   role TEXT CHECK IN ('merchant','courier','customer'),
-  wallet_devnet TEXT, tx_count INTEGER, total_spend_idr INTEGER, created_at TEXT
+  wallet_devnet TEXT, tx_count INTEGER, total_spend_idr INTEGER,
+  referred_by_user_id INTEGER FK→users, created_at TEXT
 )
 merchants (
   id INTEGER PK, nama_toko TEXT, saldo_staking_idr INTEGER,
@@ -392,6 +405,11 @@ claims (
   status TEXT DEFAULT 'locked' CHECK IN ('locked','unlocked'),
   unlock_requirement TEXT, recipient_name_or_wallet TEXT,
   claimed_at TEXT, created_at TEXT
+)
+referral_rewards (
+  id INTEGER PK, referrer_user_id FK→users, referred_user_id FK→users,
+  order_id FK→pod_orders, token_amount INTEGER,  -- 2% dari total mint (protocol-funded)
+  status TEXT CHECK IN ('LOCKED','UNLOCKED'), created_at TEXT
 )
 announcements (
   id INTEGER PK, category TEXT, title TEXT, body TEXT,

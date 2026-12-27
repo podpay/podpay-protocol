@@ -209,6 +209,23 @@ core engine memeriksa integrasi driver untuk platform pesanan tersebut —
 jika belum aktif, klaim ditolak dengan pesan jelas agar mengaktifkan
 aplikasi driver terlebih dahulu. (Klaim non-DELIVERY_APP tidak dibatasi.)
 
+### Referral Anti-Inflasi (2% Protocol-Funded)
+
+Program referral memakai kode/handle pengajak (`referral_code`, mis. `@tokodemo`;
+halaman depan mendukung `/?ref=@handle` untuk pra-isi form daftar). **Self-referral
+ditolak** dan mendaftar dengan referral memberi **0 POD**.
+
+Bonus cair **hanya** saat pengguna yang diajak terlibat dalam transaksi yang lolos
+Handshake `CONFIRMED_MINTED`: **2% dari total mint transaksi** dipotong langsung
+dari porsi **Kas Protokol** (bukan mint tambahan) — Delivery 5% → 3% Protokol + 2%
+Pengajak; Walk-In/Self Pick-Up 10% → 8% Protokol + 2% Pengajak. **Total suplai
+tetap 100%**. Riwayat tersimpan di tabel `referral_rewards` (LOCKED/UNLOCKED).
+
+Di `/merchant`, `/courier`, `/customer` tersedia kartu **Program Referral Ekosistem
+(Bonus 2% Tanpa Inflasi)** (kode referral, link undangan `https://podpay.id/?ref=@handle`
++ salin cepat, jumlah mitra diajak, riwayat bonus) serta rincian saldo **(1) POD
+Transaksi, (2) POD Bonus Referral, (3) Total POD Ter-mint** + Terkunci/Terbuka/Menunggu Handshake.
+
 ### Direct Walk-In dengan Dynamic Counter PIN
 
 Untuk pembelian langsung di toko (`PODPAY_WALKIN`), sistem otomatis

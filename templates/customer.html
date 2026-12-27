@@ -13,10 +13,27 @@
       <span class="text-sm text-slate-500">{{ current_user.name }} · <span class="text-indigo-600 font-semibold">@{{ current_user.handle }}</span></span>
       <span class="text-[11px] font-mono text-slate-400 break-all">{{ current_user.wallet_devnet }}</span>
     </div>
-    <div class="grid grid-cols-3 gap-3 mt-4 text-center">
-      <div class="bg-indigo-50 rounded-xl py-3 px-1"><p class="text-[11px] uppercase text-slate-500">Saldo Konsumen (50% / 65%)</p><p class="font-extrabold text-lg text-indigo-700">{{ summary.confirmed_total }} POD</p></div>
-      <div class="bg-slate-50 rounded-xl py-3 px-1"><p class="text-[11px] uppercase text-slate-500">Terkunci / Terbuka</p><p class="font-bold text-sm sm:text-base">{{ summary.locked }} / {{ summary.unlocked }} POD</p></div>
-      <div class="bg-slate-50 rounded-xl py-3 px-1"><p class="text-[11px] uppercase text-slate-500">Total Belanja</p><p class="font-bold text-sm sm:text-base">Rp{{ progress.total_spend_idr | idr }}</p></div>
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 text-center">
+      <div class="bg-indigo-50 rounded-xl py-3 px-2">
+        <p class="text-[11px] uppercase text-slate-500">(1) POD dari Transaksi</p>
+        <p class="font-extrabold text-lg text-indigo-700">{{ summary.tx_confirmed_total }} POD</p>
+        <p class="text-[10px] text-slate-400">porsi konsumen 50%/65%</p>
+      </div>
+      <div class="bg-emerald-50 rounded-xl py-3 px-2">
+        <p class="text-[11px] uppercase text-slate-500">(2) POD Bonus Referral</p>
+        <p class="font-extrabold text-lg text-emerald-700">{{ summary.referral_bonus_total }} POD</p>
+        <p class="text-[10px] text-slate-400">2% dari Kas Protokol</p>
+      </div>
+      <div class="bg-slate-900 text-white rounded-xl py-3 px-2">
+        <p class="text-[11px] uppercase text-slate-300">(3) Total POD Ter-mint</p>
+        <p class="font-extrabold text-lg">{{ summary.grand_total_minted }} POD</p>
+        <p class="text-[10px] text-slate-300">transaksi + referral</p>
+      </div>
+      <div class="bg-slate-50 rounded-xl py-3 px-2">
+        <p class="text-[11px] uppercase text-slate-500">Rincian Status</p>
+        <p class="font-bold text-sm">Terkunci {{ summary.grand_locked }} · Terbuka {{ summary.grand_unlocked }}</p>
+        <p class="text-[10px] text-amber-700 mt-1">Menunggu Handshake: {{ summary.pending_total }} POD</p>
+      </div>
     </div>
     <div class="mt-5 space-y-3">
       <p class="font-bold text-sm">Dual Milestone Unlock</p>
@@ -31,6 +48,8 @@
       <p class="text-[11px] text-slate-400">Keduanya harus terpenuhi (5x transaksi <strong>DAN</strong> ≥Rp100.000), atau token klaim terbuka setelah 30 hari.{% if progress.eligible %} <strong class="text-emerald-600">Milestone terpenuhi ✓</strong>{% endif %}</p>
     </div>
   </section>
+
+  {% include "_referral_card.html" %}
 
   <section class="bg-white rounded-2xl shadow-sm p-5">
     <h2 class="font-bold text-lg mb-1">Selesaikan Handshake — Langkah ke-2</h2>

@@ -199,6 +199,11 @@
           <input id="shop_name" name="shop_name" value="{{ form.shop_name or '' }}" placeholder="mis. Warung Dina" class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
         </div>
         <div class="sm:col-span-2">
+          <label for="referral_code" class="block text-sm font-medium mb-1">Kode Referral <span class="text-slate-400 font-normal">(opsional, handle pengajak mis. @tokodemo)</span></label>
+          <input id="referral_code" name="referral_code" value="{{ form.referral_code or ref_code or '' }}" placeholder="mis. @tokodemo atau @kurir_andi" class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          <p class="text-[11px] text-slate-400 mt-1">Mendaftar dengan referral memberi <strong>0 POD</strong>. Bonus 2% hanya cair saat kamu terlibat dalam transaksi <strong>CONFIRMED_MINTED</strong> (dipotong dari porsi Kas Protokol, tanpa inflasi suplai).</p>
+        </div>
+        <div class="sm:col-span-2">
           <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-6 py-3 rounded-xl">Daftar &amp; Masuk ke Ruang Kerja</button>
         </div>
       </form>

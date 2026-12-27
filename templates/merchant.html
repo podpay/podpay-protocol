@@ -73,16 +73,35 @@
   {% if merchant_balance %}
   <section class="bg-white rounded-2xl shadow-sm p-5">
     <div class="flex flex-wrap items-baseline gap-x-3 mb-3">
-      <h2 class="font-bold">Saldo Token Bagian Toko</h2>
-      <span class="text-xs text-slate-500">15% (delivery) / 25% (pick-up &amp; walk-in) dari setiap minting terkonfirmasi atas nama @{{ current_user.handle }}</span>
+      <h2 class="font-bold">Saldo Token $POD — Rincian Lengkap</h2>
+      <span class="text-xs text-slate-500">Akun @{{ current_user.handle }} · bagian toko 15%/25% + bonus referral 2% (protocol-funded, tanpa inflasi)</span>
     </div>
-    <div class="grid grid-cols-3 gap-3 text-center">
-      <div class="bg-indigo-50 rounded-xl py-3 px-1"><p class="text-[11px] uppercase text-slate-500">Ter-mint</p><p class="font-extrabold text-lg text-indigo-700">{{ merchant_balance.confirmed_total }} POD</p></div>
-      <div class="bg-slate-50 rounded-xl py-3 px-1"><p class="text-[11px] uppercase text-slate-500">Terkunci</p><p class="font-bold">{{ merchant_balance.locked }} POD</p></div>
-      <div class="bg-slate-50 rounded-xl py-3 px-1"><p class="text-[11px] uppercase text-slate-500">Handshake Berjalan</p><p class="font-bold">{{ merchant_balance.pending_total }} POD</p></div>
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+      <div class="bg-indigo-50 rounded-xl py-3 px-2">
+        <p class="text-[11px] uppercase text-slate-500">(1) POD dari Transaksi</p>
+        <p class="font-extrabold text-lg text-indigo-700">{{ merchant_balance.tx_confirmed_total }} POD</p>
+        <p class="text-[10px] text-slate-400">ter-mint dari order terkonfirmasi</p>
+      </div>
+      <div class="bg-emerald-50 rounded-xl py-3 px-2">
+        <p class="text-[11px] uppercase text-slate-500">(2) POD Bonus Referral</p>
+        <p class="font-extrabold text-lg text-emerald-700">{{ merchant_balance.referral_bonus_total }} POD</p>
+        <p class="text-[10px] text-slate-400">2% dipotong dari Kas Protokol</p>
+      </div>
+      <div class="bg-slate-900 text-white rounded-xl py-3 px-2">
+        <p class="text-[11px] uppercase text-slate-300">(3) Total POD Ter-mint</p>
+        <p class="font-extrabold text-lg">{{ merchant_balance.grand_total_minted }} POD</p>
+        <p class="text-[10px] text-slate-300">transaksi + referral</p>
+      </div>
+      <div class="bg-slate-50 rounded-xl py-3 px-2">
+        <p class="text-[11px] uppercase text-slate-500">Rincian Status</p>
+        <p class="font-bold text-sm">Terkunci {{ merchant_balance.grand_locked }} · Terbuka {{ merchant_balance.grand_unlocked }}</p>
+        <p class="text-[10px] text-amber-700 mt-1">Menunggu Handshake: {{ merchant_balance.pending_total }} POD</p>
+      </div>
     </div>
   </section>
   {% endif %}
+
+  {% include "_referral_card.html" %}
 
   <!-- Integrasi Delivery App eksternal -->
   <section id="integrasi" class="bg-white rounded-2xl shadow-sm p-5 scroll-mt-24">

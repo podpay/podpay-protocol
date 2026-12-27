@@ -1,0 +1,74 @@
+  <!-- Program Referral Ekosistem -->
+  <section class="bg-white rounded-2xl shadow-sm p-5">
+    <div class="flex flex-wrap items-baseline gap-x-3 mb-1">
+      <h2 class="font-bold text-lg">Program Referral Ekosistem <span class="text-indigo-600">(Bonus 2% Tanpa Inflasi)</span></h2>
+      <span class="text-xs text-slate-500">Ajak pengguna baru — bonus dipotong dari porsi Kas Protokol, bukan mint tambahan.</span>
+    </div>
+    <div class="grid sm:grid-cols-3 gap-3 mt-4">
+      <div class="bg-slate-50 border border-slate-200 rounded-xl p-4">
+        <p class="text-[11px] uppercase tracking-wide text-slate-500">Kode Referral Kamu</p>
+        <p class="font-extrabold text-lg mt-1 text-indigo-700">{{ referral_code }}</p>
+        <p class="text-[11px] text-slate-400 mt-1">Bagikan handle ini saat teman mendaftar.</p>
+      </div>
+      <div class="bg-slate-50 border border-slate-200 rounded-xl p-4 sm:col-span-2">
+        <p class="text-[11px] uppercase tracking-wide text-slate-500">Link Undangan</p>
+        <div class="flex gap-2 mt-1">
+          <input id="referral-link-{{ current_user.id }}" type="text" readonly value="{{ referral_link }}" class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm bg-white text-slate-700" />
+          <button type="button" data-copy-target="referral-link-{{ current_user.id }}" class="copy-ref-btn shrink-0 bg-slate-900 hover:bg-slate-700 text-white text-sm font-bold px-4 py-2 rounded-xl">Salin</button>
+        </div>
+        <p id="copy-status-{{ current_user.id }}" class="text-[11px] text-emerald-600 mt-1 h-4"></p>
+      </div>
+    </div>
+    <div class="grid grid-cols-3 gap-3 mt-3 text-center">
+      <div class="bg-indigo-50 rounded-xl py-3 px-1">
+        <p class="text-[11px] uppercase text-slate-500">Mitra/Pengguna Diajak</p>
+        <p class="font-extrabold text-lg text-indigo-700">{{ referral.invited_count }}</p>
+      </div>
+      <div class="bg-emerald-50 rounded-xl py-3 px-1">
+        <p class="text-[11px] uppercase text-slate-500">Bonus Referral Ter-mint</p>
+        <p class="font-extrabold text-lg text-emerald-700">{{ referral.bonus_total }} POD</p>
+      </div>
+      <div class="bg-slate-50 rounded-xl py-3 px-1">
+        <p class="text-[11px] uppercase text-slate-500">Terkunci / Terbuka</p>
+        <p class="font-bold text-sm sm:text-base">{{ referral.bonus_locked }} / {{ referral.bonus_unlocked }} POD</p>
+      </div>
+    </div>
+    <div class="mt-4">
+      <h3 class="font-semibold text-sm mb-2">Riwayat Bonus Referral</h3>
+      {% if referral_history %}
+      <ul class="divide-y divide-slate-100">
+        {% for r in referral_history %}
+        <li class="py-2 flex flex-wrap items-center gap-2 text-sm">
+          <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">+{{ r.token_amount }} POD</span>
+          <span class="font-medium">@{{ r.referred_handle }}</span>
+          <span class="text-slate-500 text-xs">{{ r.referred_name }} · blok #{{ r.block_number }} · {{ r.order_code }}</span>
+          <span class="ml-auto text-[11px] text-slate-400">{{ r.status }} · {{ r.created_at }}</span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="text-sm text-slate-400">Belum ada bonus referral. Bagikan link undanganmu — bonus 2% cair otomatis saat pengguna yang kamu ajak terlibat transaksi <strong>CONFIRMED_MINTED</strong> (dipotong dari porsi Kas Protokol, total suplai tetap 100%).</p>
+      {% endif %}
+    </div>
+  </section>
+  <script>
+  (function(){
+    document.querySelectorAll('.copy-ref-btn').forEach(function(btn){
+      if(btn.dataset.bound) return; btn.dataset.bound='1';
+      btn.addEventListener('click', function(){
+        var id = btn.getAttribute('data-copy-target');
+        var el = document.getElementById(id);
+        if(!el) return;
+        var text = el.value;
+        function done(ok){
+          var s = document.getElementById('copy-status-{{ current_user.id }}');
+          if(s){ s.textContent = ok ? 'Link undangan tersalin.' : 'Gagal menyalin. Salin manual.'; setTimeout(function(){ s.textContent=''; }, 2000); }
+        }
+        if(navigator.clipboard && navigator.clipboard.writeText){
+          navigator.clipboard.writeText(text).then(function(){done(true);}, function(){ fallback(); });
+        } else { fallback(); }
+        function fallback(){ try{ el.select(); el.setSelectionRange(0,99999); done(document.execCommand('copy')); }catch(e){ done(false);} }
+      });
+    });
+  })();
+  </script>

@@ -171,19 +171,19 @@ class TestLoginGuards(WorkspaceBase):
     def test_workspace_pages_are_role_tailored(self):
         self.login("tokodemo")
         merchant = self.http.get("/merchant").text
-        for needle in ("Ruang Kerja", 'name="tx_mode"', "Saldo Token Bagian Toko", "Kuota"):
+        for needle in ("Ruang Kerja", 'name="tx_mode"', "Saldo Token $POD", "POD dari Transaksi", "Kuota"):
             self.assertIn(needle, merchant)
         self.logout()
 
         self.login("kurir_andi")
         courier = self.http.get("/courier").text
-        for needle in ("Ruang Kerja Kurir", "Saldo Kurir (30%)", "10x Pengantaran", "Riwayat Pengantaran"):
+        for needle in ("Ruang Kerja Kurir", "POD dari Transaksi", "bagian kurir 30%", "10x Pengantaran", "Riwayat Pengantaran"):
             self.assertIn(needle, courier)
         self.logout()
 
         self.login("sari")
         customer = self.http.get("/customer").text
-        for needle in ("Ruang Kerja Konsumen", "Saldo Konsumen (50% / 65%)",
+        for needle in ("Ruang Kerja Konsumen", "POD dari Transaksi", "porsi konsumen 50%/65%",
                        "Dual Milestone", "ES-TEH-GRATIS", "MENU-GRATIS-1"):
             self.assertIn(needle, customer)
         self.logout()

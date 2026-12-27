@@ -102,6 +102,7 @@ class RegisterIn(BaseModel):
     username_or_phone: str
     role: str
     shop_name: str | None = None
+    referral_code: str | None = None
 
 
 class LoginIn(BaseModel):
@@ -238,6 +239,9 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
 
     def home_context(request: Request, *, error=None, success=None, form=None, active_tab="masuk"):
         stats, _blocks = chain_stats()
+        ref = (request.query_params.get("ref") or "").strip()
+        if ref and active_tab == "masuk" and not error and not success:
+            active_tab = "daftar"
         return {
             "request": request,
             "current_user": current_user(request),
@@ -258,6 +262,18 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             "form": form or {},
             "active_tab": active_tab,
             "next_url": request.query_params.get("next", ""),
+            "ref_code": ref,
+        }
+
+    def referral_context(user: dict | None) -> dict:
+        if not user:
+            return {"referral": None, "referral_history": [], "referral_link": "https://podpay.id", "referral_code": ""}
+        handle = user.get("handle", "")
+        return {
+            "referral": pod_service.referral_stats(resolved_db, user["id"]),
+            "referral_history": pod_service.list_referral_rewards(resolved_db, user["id"]),
+            "referral_link": f"https://podpay.id/?ref=@{handle}",
+            "referral_code": f"@{handle}",
         }
 
     def merchant_context(request: Request, merchant: dict, *, result=None, error=None, form=None, success=None):
@@ -290,6 +306,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             "error": error,
             "success": success,
             "form": form or {},
+            **referral_context(user),
         }
 
     def courier_context(request: Request, *, error=None, success=None):
@@ -307,6 +324,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             "active_driver_platforms": [i["platform_name"] for i in integrations if i["is_active"]],
             "error": error,
             "success": success,
+            **referral_context(user),
         }
 
     def customer_context(request: Request, *, error=None, success=None):
@@ -320,6 +338,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             "vouchers": pod_service.VOUCHER_CATALOG,
             "error": error,
             "success": success,
+            **referral_context(user),
         }
 
     def claim_context(request: Request, claim_code: str, *, user_id=None, error=None, success=None):
@@ -366,14 +385,16 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
         username_or_phone: str = Form(...),
         role: str = Form(...),
         shop_name: str = Form(""),
+        referral_code: str = Form(""),
     ):
         form_values = {"full_name": full_name, "username_or_phone": username_or_phone,
-                       "role": role, "shop_name": shop_name}
+                       "role": role, "shop_name": shop_name, "referral_code": referral_code}
         try:
             outcome = pod_service.register_user(
                 resolved_db, full_name=full_name,
                 username_or_phone=username_or_phone, role=role,
                 shop_name=shop_name or None,
+                referral_code=referral_code or None,
             )
         except (ValidationError, UsernameTakenError) as exc:
             return home_error(request, exc, form=form_values)
@@ -797,6 +818,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
                 resolved_db, full_name=payload.full_name,
                 username_or_phone=payload.username_or_phone, role=payload.role,
                 shop_name=payload.shop_name,
+                referral_code=payload.referral_code,
             )
         except (ValidationError, UsernameTakenError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=_error_status(exc))
