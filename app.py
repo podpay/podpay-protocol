@@ -80,6 +80,13 @@ class IntegrationIn(BaseModel):
     merchant_id: int | None = None
 
 
+class CourierIntegrationIn(BaseModel):
+    platform: str
+    driver_code_or_plate: str = ""
+    is_active: bool = True
+    user_id: int | None = None
+
+
 class TopupIn(BaseModel):
     amount_idr: int
     merchant_id: int | None = None
@@ -287,12 +294,17 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
 
     def courier_context(request: Request, *, error=None, success=None):
         user = current_user(request)
+        integrations = (
+            pod_service.list_courier_integrations(resolved_db, user["id"]) if user else []
+        )
         return {
             "request": request,
             "current_user": user,
             "summary": pod_service.user_token_summary(resolved_db, user["id"]),
             "progress": pod_service.milestone_progress(user),
             "history": pod_service.list_user_claims(resolved_db, user["id"], role="courier"),
+            "integrations": integrations,
+            "active_driver_platforms": [i["platform_name"] for i in integrations if i["is_active"]],
             "error": error,
             "success": success,
         }
@@ -592,6 +604,37 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             request, "courier.html", courier_context(request, success=success)
         )
 
+    @app.post("/courier/integrations", name="courier_integration_form")
+    def courier_integration_form(
+        request: Request,
+        platform: str = Form(...),
+        driver_code_or_plate: str = Form(""),
+        is_active: str = Form(""),
+    ):
+        user, blocked = guard_role(request, "courier")
+        if blocked is not None:
+            return blocked
+        active = is_active not in ("", "0", "false", "False")
+        try:
+            saved = pod_service.upsert_courier_integration(
+                resolved_db, user_id=user["id"], platform=platform,
+                driver_code_or_plate=driver_code_or_plate, is_active=active,
+            )
+        except (ValidationError, UserNotFoundError) as exc:
+            return templates.TemplateResponse(
+                request, "courier.html",
+                courier_context(request, error=str(exc)),
+                status_code=_error_status(exc),
+            )
+        success = (
+            f"{saved['driver_app_name']} {'diaktifkan' if saved['is_active'] else 'dinonaktifkan'}"
+            f" untuk @{user['handle']}"
+            + (f" (kode/plat: {saved['driver_code_or_plate']})." if saved["driver_code_or_plate"] else ".")
+        )
+        return templates.TemplateResponse(
+            request, "courier.html", courier_context(request, success=success)
+        )
+
     # ------------------------------------------------------------------
     # Ruang Kerja Konsumen (/customer) — guard: customer
     # ------------------------------------------------------------------
@@ -835,6 +878,53 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
         except (ValidationError, MerchantNotFoundError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=_error_status(exc))
         return outcome
+
+    def resolve_courier_user_id(request: Request, user_id_arg: int | None):
+        user = current_user(request)
+        if user is not None:
+            if user["role"] != "courier":
+                return None, JSONResponse(
+                    {"detail": "Hanya akun Courier yang dapat mengelola integrasi driver."},
+                    status_code=403,
+                )
+            return user["id"], None
+        if user_id_arg is None:
+            return None, JSONResponse(
+                {"detail": "user_id wajib diisi, atau login sebagai Courier."},
+                status_code=400,
+            )
+        try:
+            target = pod_service.get_user(resolved_db, int(user_id_arg))
+        except UserNotFoundError as exc:
+            return None, JSONResponse({"detail": str(exc)}, status_code=404)
+        if target["role"] != "courier":
+            return None, JSONResponse(
+                {"detail": "user_id harus milik akun Courier."}, status_code=400,
+            )
+        return int(user_id_arg), None
+
+    @app.get("/api/courier/integrations")
+    def list_courier_integrations_api(request: Request, user_id: int | None = None):
+        resolved_id, error = resolve_courier_user_id(request, user_id)
+        if error is not None:
+            return error
+        return {"user_id": resolved_id,
+                "integrations": pod_service.list_courier_integrations(resolved_db, resolved_id)}
+
+    @app.post("/api/courier/integrations")
+    def upsert_courier_integration_api(payload: CourierIntegrationIn, request: Request):
+        resolved_id, error = resolve_courier_user_id(request, payload.user_id)
+        if error is not None:
+            return error
+        try:
+            saved = pod_service.upsert_courier_integration(
+                resolved_db, user_id=resolved_id, platform=payload.platform,
+                driver_code_or_plate=payload.driver_code_or_plate, is_active=payload.is_active,
+            )
+        except (ValidationError, UserNotFoundError) as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=_error_status(exc))
+        return {"integration": saved,
+                "integrations": pod_service.list_courier_integrations(resolved_db, resolved_id)}
 
     @app.post("/api/orders")
     def create_order_api(payload: OrderIn, request: Request):

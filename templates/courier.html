@@ -28,6 +28,45 @@
     </div>
   </section>
 
+  <!-- Integrasi Aplikasi Driver (GoFood/Grab/Shopee Driver) -->
+  <section id="integrasi-driver" class="bg-white rounded-2xl shadow-sm p-5">
+    <div class="flex flex-wrap items-baseline gap-x-3 mb-1">
+      <h2 class="font-bold text-lg">Integrasi Aplikasi Driver</h2>
+      <span class="text-xs text-slate-500">Aktifkan aplikasi delivery yang terpasang di HP-mu agar bisa mengklaim tiket pengantaran.</span>
+    </div>
+    <div class="flex flex-wrap items-center gap-2 mt-2">
+      <span class="text-[11px] text-slate-500">Driver aktif:</span>
+      {% if active_driver_platforms %}
+        {% for name in active_driver_platforms %}
+        <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-600 text-white">{{ name }} Driver</span>
+        {% endfor %}
+      {% else %}
+        <span class="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2.5 py-1">Belum ada aplikasi driver yang terhubung. Aktifkan GoFood / Grab / Shopee Driver di bawah agar bisa mengklaim tiket DELIVERY_APP.</span>
+      {% endif %}
+    </div>
+    <div class="grid md:grid-cols-3 gap-3 mt-4">
+      {% for i in integrations %}
+      <form method="post" action="/courier/integrations" class="border {% if i.is_active %}border-emerald-300 bg-emerald-50/60{% else %}border-slate-200 bg-slate-50{% endif %} rounded-2xl p-4">
+        <input type="hidden" name="platform" value="{{ i.platform }}" />
+        <div class="flex items-center justify-between gap-2">
+          <p class="font-extrabold {% if i.platform == 'SHOPEEFOOD' %}text-orange-600{% elif i.platform == 'GRABFOOD' %}text-emerald-700{% else %}text-emerald-600{% endif %}">{{ i.driver_app_name }}</p>
+          <span class="text-[10px] font-bold px-2 py-0.5 rounded-full {% if i.is_active %}bg-emerald-600 text-white{% else %}bg-slate-200 text-slate-600{% endif %}">{{ 'AKTIF' if i.is_active else 'NONAKTIF' }}</span>
+        </div>
+        <label class="flex items-center gap-2 text-sm font-medium mt-3">
+          <input type="checkbox" name="is_active" class="w-4 h-4 accent-emerald-600" {% if i.is_active %}checked{% endif %} />
+          Aktifkan {{ i.driver_app_name }}
+        </label>
+        <label class="block text-sm font-medium mt-3 mb-1" for="driver-{{ i.platform }}">Kode Driver / Plat Kendaraan (opsional)</label>
+        <input id="driver-{{ i.platform }}" name="driver_code_or_plate" value="{{ i.driver_code_or_plate }}" placeholder="mis. {{ i.platform }}-DRV-001 / B 1234 XX" autocomplete="off"
+               class="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+        {% if i.connected_at %}<p class="text-[11px] text-slate-400 mt-2">Terhubung sejak {{ i.connected_at }}</p>{% endif %}
+        <button type="submit" class="w-full mt-3 bg-slate-900 hover:bg-slate-700 text-white text-sm font-bold rounded-xl py-2.5">Simpan {{ i.driver_app_name }}</button>
+      </form>
+      {% endfor %}
+    </div>
+    <p class="text-[11px] text-slate-400 mt-3">Khusus tiket <strong>DELIVERY_APP</strong>: klaim ditolak bila aplikasi driver platform pesanan belum aktif. Klaim kode walk-in/self-pickup tidak dibatasi integrasi ini.</p>
+  </section>
+
   <section class="bg-white rounded-2xl shadow-sm p-5">
     <h2 class="font-bold text-lg mb-1">Penjemputan Cepat — Input Kode Klaim / QR</h2>
     <p class="text-xs text-slate-500 mb-4">Pindai QR penjemputan lalu masukkan kode + PIN dari aplikasi ojol. Atau buka tautan QR seperti biasa — sesi Kurirmu otomatis dikenali di halaman klaim.</p>

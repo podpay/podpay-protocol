@@ -181,7 +181,7 @@ Unlock** terpenuhi: Konsumen ≥5x transaksi **dan** akumulasi belanja
 | Ruang Kerja | Fokus |
 |---|---|
 | **`/merchant` — Toko** | Kasir 3 mode transaksi, Dynamic Counter PIN + countdown 3 menit, QR Pembeli & Kurir instan, meteran kuota staking harian, **Top-Up Staking & Tier Mitra**, saldo token bagian Toko (15%/25%) |
-| **`/courier` — Kurir** | Input cepat Kode Klaim / scan QR penjemputan, saldo bagian Kurir (30%), bar progres menuju 10x Pengantaran Tervalidasi, riwayat `CONFIRMED_MINTED` vs `AWAITING_HANDSHAKE` |
+| **`/courier` — Kurir** | Kartu **Integrasi Aplikasi Driver** (GoFood/Grab/Shopee Driver) dengan sakelar + kode driver/plat opsional & badge aktif, input cepat Kode Klaim / scan QR penjemputan, saldo bagian Kurir (30%), bar progres menuju 10x Pengantaran Tervalidasi, riwayat `CONFIRMED_MINTED` vs `AWAITING_HANDSHAKE` |
 | **`/customer` — Konsumen** | Form Kode Klaim & PIN Langkah ke-2 Handshake, saldo bagian Konsumen (50%/65%), bar progres Dual Milestone Unlock (5x transaksi & Rp100.000), katalog penukaran voucher/menu gratis |
 
 ### Integrasi Delivery Eksternal GoFood / GrabFood / ShopeeFood
@@ -193,6 +193,21 @@ menampilkan pil platform yang aktif, dan core engine **menolak**
 transaksi dari platform yang belum diaktifkan toko tersebut. Form kasir
 super ringkas **tanpa input menu** — cukup Order ID, PIN Penjemputan,
 dan Total Harga Rp dari aplikasi delivery.
+
+### Integrasi Aplikasi Delivery Driver (Kurir)
+
+Kartu **Integrasi Aplikasi Driver** di `/courier` merepresentasikan
+aplikasi driver yang terpasang di HP kurir (mitra pengantar platform
+delivery). Kurir dapat mengaktifkan/menonaktifkan GoFood Driver,
+GrabFood Driver, dan ShopeeFood Driver serta mengisi **Kode Driver /
+Plat Kendaraan** opsional (`courier_integrations`, unik per akun+platform).
+Akun kurir demo `@kurir_andi` ter-seed aktif untuk ketiganya; akun kurir
+baru mulai dari nol.
+
+**Validasi klaim kurir**: saat kurir mengklaim tiket `DELIVERY_APP`,
+core engine memeriksa integrasi driver untuk platform pesanan tersebut —
+jika belum aktif, klaim ditolak dengan pesan jelas agar mengaktifkan
+aplikasi driver terlebih dahulu. (Klaim non-DELIVERY_APP tidak dibatasi.)
 
 ### Direct Walk-In dengan Dynamic Counter PIN
 

@@ -252,6 +252,33 @@ tidak memerlukan integrasi apa pun. UI form hanya menampilkan **pil
 platform yang aktif**; bila belum ada yang aktif, form menampilkan
 ajakan cepat untuk mengaktifkannya di kartu integrasi.
 
+### 4.2 Integrasi Aplikasi Delivery Driver per Kurir
+
+Tabel `courier_integrations`
+(`id, user_id, platform GOFOOD|GRABFOOD|SHOPEEFOOD, driver_code_or_plate,
+is_active, connected_at`, unik per user_id+platform) merepresentasikan
+aplikasi driver yang **terpasang/aktif di HP kurir** (kurir = mitra
+pengantar platform delivery). Kartu **"Integrasi Aplikasi Driver"** di
+`/courier` menampilkan sakelar aktif/nonaktif GoFood/GrabFood/ShopeeFood
+Driver dan kolom Kode Driver / Plat Kendaraan (opsional), serta lencana
+platform aktif / ajakan cepat bila belum ada yang terhubung. Endpoint:
+`POST /courier/integrations` (form handler sesi courier) dan
+`POST /api/courier/integrations` (+ `GET /api/courier/integrations`).
+Bila sesi courier ada, akun tujuan dipaksa akun sendiri; tanpa sesi, API
+menerima `user_id` eksplisit milik akun ber-role Courier (kompatibilitas).
+
+Penegakan di core engine (`confirm_claim`): saat kurir mengklaim tiket
+**`DELIVERY_APP`**, sistem memeriksa integrasi driver kurir untuk
+platform pesanan tersebut. Jika belum aktif, klaim ditolak
+`CourierIntegrationInactiveError` (400) dengan pesan jelas agar
+mengaktifkan aplikasi driver terlebih dahulu — **sebelum** mutasi/PIN
+side-effect lanjutan pada fase tulis. Klaim non-DELIVERY_APP tidak
+dibatasi aturan ini.
+
+**Seed**: akun kurir demo `@kurir_andi` di-seed aktif untuk ketiganya
+(kode driver demo). Akun kurir yang mendaftar sendiri mulai dari nol
+(semua nonaktif) dan harus mengaktifkan aplikasinya sendiri.
+
 **Merchant Staking** tidak berubah dari Fase 1: nominal tiap blok
 **ter-reservasi** dari kuota harian sejak Tahap 1
 (`kuota_terpakai_idr += amount`, reset harian UTC). Saat blok EXPIRED,
@@ -336,6 +363,12 @@ merchant_integrations (
   outlet_id_or_name TEXT, is_active INTEGER (0/1), connected_at TEXT,
   UNIQUE (merchant_id, platform)
 )
+courier_integrations (
+  id INTEGER PK, user_id FK→users,
+  platform TEXT CHECK IN ('GOFOOD','GRABFOOD','SHOPEEFOOD'),
+  driver_code_or_plate TEXT, is_active INTEGER (0/1), connected_at TEXT,
+  UNIQUE (user_id, platform)
+)
 pod_orders (
   id INTEGER PK, merchant_id FK→merchants,
   tx_mode TEXT CHECK IN ('DELIVERY_APP','APP_SELF_PICKUP','DIRECT_WALKIN'),
@@ -373,8 +406,10 @@ di-seed. Tidak ada data yang dibuang. Upgrade integrasi hanya
 menambahkan tabel `merchant_integrations` + kolom `pod_orders.order_note`
 di DB yang sudah ada (tanpa rebuild), plus seed outlet demo untuk
 merchant bawaan bila belum ada baris integrasi baginya. Tabel
-`announcements` (PODPAY Bulletin) ditambahkan dengan cara yang sama,
-ter-seed 3 pengumuman awal bila tabel kosong.
+`courier_integrations` ditambahkan dengan migrasi yang sama (unik per
+user+platform; demo `@kurir_andi` ter-seed aktif untuk ketiganya, kurir
+baru mulai nonaktif). Tabel `announcements` (PODPAY Bulletin)
+ditambahkan dengan cara yang sama, ter-seed 3 pengumuman awal bila tabel kosong.
 
 ## 8. Antarmuka & Rute
 
@@ -386,11 +421,13 @@ ter-seed 3 pengumuman awal bila tabel kosong.
 | `POST /merchant/integrations` | Form handler aktif/nonaktifkan GoFood/GrabFood/ShopeeFood milik toko yang login |
 | `POST /merchant/staking/topup` · `POST /api/merchant/staking/topup` | Top-up staking (min. Rp50rb; cepat +100rb/+500rb atau kustom) → saldo naik, kuota harian +3x top-up, tier dihitung ulang |
 | `GET\|POST /api/merchant/integrations` | Integrasi per merchant via JSON (sesi merchant dipaksa profilnya; tanpa sesi wajib `merchant_id`) |
-| `GET /courier` · `POST /courier/confirm` | **Ruang Kerja Kurir** (guard courier): input cepat Kode Klaim/QR, saldo 30%, bar 10x, riwayat CONFIRMED/AWAITING |
+| `GET /courier` · `POST /courier/confirm` | **Ruang Kerja Kurir** (guard courier): kartu Integrasi Aplikasi Driver (sakelar GoFood/Grab/Shopee Driver + kode driver/plat opsional, badge aktif, ajakan bila kosong), input cepat Kode Klaim/QR, saldo 30%, bar 10x, riwayat |
+| `POST /courier/integrations` | Form handler aktif/nonaktifkan aplikasi driver milik akun kurir yang login |
+| `GET\|POST /api/courier/integrations` | Integrasi driver per akun kurir via JSON (sesi courier dipaksa akun sendiri; tanpa sesi wajib `user_id` akun Courier) |
 | `GET /customer` · `POST /customer/confirm` | **Ruang Kerja Konsumen** (guard customer): form Kode Klaim & PIN Langkah ke-2, saldo 50%/65%, bar Dual Milestone, katalog voucher/menu gratis |
 | `POST /orders` | Tahap 1 kasir sesi merchant (profilnya sendiri) → AWAITING_HANDSHAKE (409 duplikat, 400 validasi/kuota/minimum) |
 | `GET /claim/{claim_code}` | Klaim & Akun (publik, mengenali sesi): akun sesi dipilih otomatis bila role cocok; PIN konfirmasi, split, bar milestone |
-| `POST /claim/{claim_code}` | Tahap 2 handshake (`user_id` + `confirmation_pin`): Konsumen → CONFIRMED_MINTED + Solana; PIN salah 400, sudah klaim 409, kedaluwarsa 410 |
+| `POST /claim/{claim_code}` | Tahap 2 handshake (`user_id` + `confirmation_pin`): Konsumen → CONFIRMED_MINTED + Solana; kurir DELIVERY_APP ditolak bila integrasi driver platformnya belum aktif; PIN salah 400, sudah klaim 409, kedaluwarsa 410 |
 | `GET /explorer` | **PODPAY Scan**: statistik, validitas chain, semua blok (Block #, Unified Hash, Prev Hash, mode, status, split per akun, tautan Solscan) |
 | `GET /health` | `{status, service: podpay, solana_*, chain}` |
 | `POST /api/orders` | Buat transaksi 3 mode via JSON (walk-in mengembalikan `pickup_pin` dinamis + `expires_at`) |

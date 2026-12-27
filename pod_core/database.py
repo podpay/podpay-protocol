@@ -106,6 +106,18 @@ CREATE TABLE IF NOT EXISTS merchant_integrations (
 );
 """
 
+COURIER_INTEGRATION_TABLE_DDL = """
+CREATE TABLE IF NOT EXISTS courier_integrations (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id              INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    platform             TEXT    NOT NULL CHECK (platform IN ('GOFOOD', 'GRABFOOD', 'SHOPEEFOOD')),
+    driver_code_or_plate TEXT,
+    is_active            INTEGER NOT NULL DEFAULT 0 CHECK (is_active IN (0, 1)),
+    connected_at         TEXT,
+    UNIQUE (user_id, platform)
+);
+"""
+
 ANNOUNCEMENT_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS announcements (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -202,6 +214,7 @@ CREATE TABLE IF NOT EXISTS merchants (
         + f"CREATE TABLE IF NOT EXISTS pod_orders ({_POD_ORDERS_COLUMNS});\n"
         + f"CREATE TABLE IF NOT EXISTS claims ({_CLAIMS_COLUMNS});\n"
         + INTEGRATION_TABLE_DDL
+        + COURIER_INTEGRATION_TABLE_DDL
         + ANNOUNCEMENT_TABLE_DDL
         + INDEX_DDL
     )
@@ -383,6 +396,37 @@ def _seed_demo_users(conn: sqlite3.Connection) -> None:
         )
 
 
+# Kurir demo @kurir_andi ter-seed aktif untuk ketiga aplikasi driver.
+# Kurir yang mendaftar sendiri mulai dari nol (semua nonaktif).
+DEMO_COURIER_INTEGRATIONS = [
+    ("GOFOOD", "ANDI-GOFOOD-001"),
+    ("GRABFOOD", "ANDI-GRAB-001"),
+    ("SHOPEEFOOD", "ANDI-SHOPEE-001"),
+]
+
+
+def _seed_demo_courier_integrations(conn: sqlite3.Connection) -> None:
+    demo = conn.execute("SELECT id FROM users WHERE handle = 'kurir_andi'").fetchone()
+    if demo is None:
+        return
+    user_id = demo[0]
+    count = conn.execute(
+        "SELECT COUNT(*) FROM courier_integrations WHERE user_id = ?", (user_id,)
+    ).fetchone()[0]
+    if count > 0:
+        return
+    now = utcnow_iso()
+    for platform, code in DEMO_COURIER_INTEGRATIONS:
+        conn.execute(
+            """
+            INSERT INTO courier_integrations
+                (user_id, platform, driver_code_or_plate, is_active, connected_at)
+            VALUES (?, ?, ?, 1, ?)
+            """,
+            (user_id, platform, code, now),
+        )
+
+
 def _seed_announcements(conn: sqlite3.Connection) -> None:
     """Seed 3 pengumuman awal PODPAY Bulletin bila tabel masih kosong."""
     if conn.execute("SELECT COUNT(*) FROM announcements").fetchone()[0] > 0:
@@ -438,6 +482,7 @@ def init_db(db_path: str | Path | None = None) -> Path:
             )
 
         _seed_demo_integrations(conn)
+        _seed_demo_courier_integrations(conn)
         _seed_announcements(conn)
     finally:
         conn.close()

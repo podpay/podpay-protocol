@@ -179,6 +179,10 @@ class PlatformNotActiveError(ValidationError):
     """Transaksi aplikasi dari platform yang belum diaktifkan merchant ini."""
 
 
+class CourierIntegrationInactiveError(ValidationError):
+    """Kurir mengklaim tiket aplikasi driver yang belum ia aktifkan."""
+
+
 class ClaimNotFoundError(PodError):
     pass
 
@@ -918,6 +922,176 @@ def _assert_platform_active(conn: sqlite3.Connection, merchant_id: int, canonica
         )
 
 
+# ---------------------------------------------------------------------------
+# Integrasi Aplikasi Driver per kurir (GoFood/GrabFood/ShopeeFood Driver)
+# ---------------------------------------------------------------------------
+def _courier_view(row: dict | None, user_id: int, code: str) -> dict:
+    base = {
+        "user_id": int(user_id),
+        "platform": code,
+        "platform_name": INTEGRATION_PLATFORM_NAMES[code],
+        "driver_app_name": f"{INTEGRATION_PLATFORM_NAMES[code]} Driver",
+        "driver_code_or_plate": "",
+        "is_active": False,
+        "connected_at": None,
+    }
+    if row:
+        base.update(
+            driver_code_or_plate=row.get("driver_code_or_plate") or "",
+            is_active=bool(row.get("is_active")),
+            connected_at=row.get("connected_at"),
+        )
+        if row.get("id") is not None:
+            base["id"] = row["id"]
+    return base
+
+
+def _require_courier(conn: sqlite3.Connection, user_id: int) -> dict:
+    row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+    if row is None:
+        raise UserNotFoundError(f"User id={user_id} tidak ditemukan.")
+    user = dict(row)
+    if user["role"] != ROLE_COURIER:
+        raise ValidationError(
+            f"Akun @{user['handle']} ber-role {user['role']}; integrasi driver "
+            f"hanya untuk akun Courier."
+        )
+    return user
+
+
+def list_courier_integrations(db_path: str | Path, user_id: int) -> list[dict]:
+    """Pandangan lengkap 3 aplikasi driver untuk satu akun kurir."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        _require_courier(conn, int(user_id))
+        rows = {
+            r["platform"]: dict(r)
+            for r in conn.execute(
+                "SELECT * FROM courier_integrations WHERE user_id = ?", (int(user_id),)
+            ).fetchall()
+        }
+        return [_courier_view(rows.get(code), user_id, code)
+                for code in INTEGRATION_PLATFORMS]
+    finally:
+        conn.close()
+
+
+def get_courier_integration(db_path: str | Path, user_id: int, platform: str) -> dict | None:
+    """Satu baris courier_integrations (None bila belum pernah disimpan)."""
+    init_db(db_path)
+    code = normalize_integration_platform(platform)
+    conn = connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT * FROM courier_integrations WHERE user_id = ? AND platform = ?",
+            (int(user_id), code),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def upsert_courier_integration(
+    db_path: str | Path,
+    *,
+    user_id: int,
+    platform: str,
+    driver_code_or_plate: str | None = None,
+    is_active: bool = True,
+) -> dict:
+    """Aktifkan/nonaktifkan satu aplikasi driver untuk satu akun kurir.
+
+    Kode Driver / Plat Kendaraan bersifat **opsional** (tidak wajib untuk
+    mengaktifkan). Menonaktifkan tanpa kode baru mempertahankan kode
+    tersimpan. `connected_at` dicatat saat baris pertama kali dibuat.
+    """
+    init_db(db_path)
+    code = normalize_integration_platform(platform)
+    driver_code = str(driver_code_or_plate or "").strip()
+    if len(driver_code) > 60:
+        raise ValidationError("Kode Driver/Plat terlalu panjang (maks. 60 karakter).")
+    active = bool(is_active)
+
+    conn = connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        _require_courier(conn, int(user_id))
+        existing = conn.execute(
+            "SELECT * FROM courier_integrations WHERE user_id = ? AND platform = ?",
+            (int(user_id), code),
+        ).fetchone()
+        now = utcnow_iso()
+        if existing is None:
+            conn.execute(
+                """
+                INSERT INTO courier_integrations
+                    (user_id, platform, driver_code_or_plate, is_active, connected_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (int(user_id), code, driver_code or None, 1 if active else 0, now),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE courier_integrations
+                SET driver_code_or_plate = ?, is_active = ?
+                WHERE user_id = ? AND platform = ?
+                """,
+                (driver_code or existing["driver_code_or_plate"],
+                 1 if active else 0, int(user_id), code),
+            )
+        conn.execute("COMMIT")
+    except (UserNotFoundError, ValidationError):
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+    row = get_courier_integration(db_path, user_id, code)
+    return _courier_view(row, user_id, code)
+
+
+def _courier_integration_active_conn(conn: sqlite3.Connection, user_id: int, canonical_platform: str) -> bool:
+    code = PLATFORM_TO_INTEGRATION.get(canonical_platform)
+    if code is None:
+        return False
+    row = conn.execute(
+        "SELECT is_active FROM courier_integrations WHERE user_id = ? AND platform = ?",
+        (int(user_id), code),
+    ).fetchone()
+    return bool(row and row[0])
+
+
+def is_courier_integration_active(db_path: str | Path, user_id: int, platform: str) -> bool:
+    """Eval apakah akun kurir mengaktifkan aplikasi driver platform tertentu."""
+    init_db(db_path)
+    canonical = normalize_platform(platform)
+    conn = connect(db_path)
+    try:
+        return _courier_integration_active_conn(conn, int(user_id), canonical)
+    finally:
+        conn.close()
+
+
+def _assert_courier_integration_active(conn: sqlite3.Connection, user_id: int, canonical_platform: str) -> None:
+    if not _courier_integration_active_conn(conn, int(user_id), canonical_platform):
+        raise CourierIntegrationInactiveError(
+            f"Integrasi {canonical_platform} Driver belum aktif di akun kurir ini. "
+            f"Aktifkan dulu aplikasi {canonical_platform} Driver di Ruang Kerja Kurir "
+            f"(/courier > Integrasi Aplikasi Driver), lalu coba klaim lagi."
+        )
+
+
 def topup_staking(db_path: str | Path, *, merchant_id: int, amount_idr) -> dict:
     """Top-up staking satu merchant: saldo += amount, kuota harian += 3x amount.
 
@@ -1615,6 +1789,10 @@ def confirm_claim(
                 f"Akun @{user['handle']} ber-role {user['role']}, "
                 f"sedangkan klaim ini untuk role {claim['role']}."
             )
+        # Kurir mitra aplikasi delivery wajib mengaktifkan integrasi driver
+        # untuk platform pesanan DELIVERY_APP sebelum bisa mengklaim.
+        if user["role"] == ROLE_COURIER and order_row["tx_mode"] == TX_DELIVERY:
+            _assert_courier_integration_active(conn, int(user_id), order_row["platform"])
         if pin != claim["pickup_pin"]:
             raise ValidationError("PIN konfirmasi salah. Transaksi tetap AWAITING_HANDSHAKE.")
         order_snapshot = dict(order_row)
@@ -1668,6 +1846,8 @@ def confirm_claim(
         if pin != claim_now["pickup_pin"]:
             conn.execute("ROLLBACK")
             raise ValidationError("PIN konfirmasi salah. Transaksi tetap AWAITING_HANDSHAKE.")
+        if user["role"] == ROLE_COURIER and order_now["tx_mode"] == TX_DELIVERY:
+            _assert_courier_integration_active(conn, int(user_id), order_now["platform"])
 
         now_iso = _iso(now_dt)
         recipient = f"{user['name']} (@{user['handle']})"
