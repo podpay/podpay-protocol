@@ -178,8 +178,10 @@ Milestone Unlock dan bar progres di halaman klaim.
 input Nama Lengkap, Username/No. HP (dinormalisasi menjadi `handle` unik —
 nomor HP disimpan sebagai digitnya), dan Peran. Sistem otomatis membuat
 wallet Devnet unik; khusus Merchant, wajib mengisi **Nama Toko** dan
-langsung mendapat profil `merchants` dengan staking awal demo
-Rp1.000.000 / kuota harian Rp500.000 yang terhubung ke akunnya.
+langsung mendapat profil `merchants` dengan staking awal UMKM ramah
+pemula **Rp100.000 / Kuota Harian Rp300.000 (3x staking, Tier 1 Starter)**
+yang terhubung ke akunnya. DB baru memakai nilai default yang sama untuk
+merchant demo bawaan; profil yang sudah ada di DB lama tidak diubah.
 Merchant baru mulai dengan **semua integrasi delivery nonaktif** dan
 mengaktifkannya sendiri (lihat §4.1); khusus merchant demo bawaan,
 ketiga platform ter-seed aktif agar kasir demo langsung bisa dipakai.
@@ -254,7 +256,31 @@ ajakan cepat untuk mengaktifkannya di kartu integrasi.
 **ter-reservasi** dari kuota harian sejak Tahap 1
 (`kuota_terpakai_idr += amount`, reset harian UTC). Saat blok EXPIRED,
 reservasi dilepas (`MAX(0, terpakai − amount)`) — bloknya tetap di rantai.
-Merchant demo: staking Rp1.000.000, kuota harian Rp500.000.
+
+### 4.1 Progressive Staking Tiers & Top-Up
+
+Staking awal merchant baru (dan merchant demo pada DB baru) adalah
+**Rp100.000** dengan **Kuota Harian = 3x nilai staking (Rp300.000/hari)**.
+Tier mitra ditentukan dari saldo staking terkini
+(`tier_for_staking`):
+
+| Tier | Syarat saldo staking | Kuota harian setara (3x) |
+|---|---|---|
+| **Tier 1 — Starter** | ≥ Rp100rb | ≥ Rp300rb/hari (titik mulai semua merchant baru) |
+| **Tier 2 — Growing** | ≥ Rp500rb | ≥ Rp1,5jt/hari |
+| **Tier 3 — Super** | ≥ Rp1jt+ | ≥ Rp3jt/hari |
+
+**Top-up** (`pod_service.topup_staking`, minimum Rp50.000 sekali transaksi;
+pilihan cepat +Rp100.000 / +Rp500.000 atau nominal kustom) menaikkan
+saldo staking sebesar nominal dan **Kuota Harian otomatis bertambah
+sebesar 3x top-up** — berlaku hari ini juga karena kuota terpakai tidak
+berubah. Tier dihitung ulang dari saldo baru pada setiap top-up.
+Endpoint: form `POST /merchant/staking/topup` (kartu *Top-Up Staking &
+Tier Mitra* di Ruang Kerja Toko) dan `POST /api/merchant/staking/topup`
+JSON; respon berisi merchant terkini, `topup_amount_idr`,
+`quota_added_idr`, serta `tier_before`/`tier_after`. Merchant pada DB
+lama mempertahankan nilai staking/kuota existing-nya (seed tidak
+menimpa) dan tier-nya diturunkan dari saldo tersebut.
 
 ## 5. Chained Hash & Anti-Manipulasi
 
@@ -352,6 +378,7 @@ merchant bawaan bila belum ada baris integrasi baginya.
 | `POST /register` · `POST /login` · `GET\|POST /logout` | Daftar akun (wallet unik + profil merchant bila Merchant) / login demo / keluar — sesi signed HttpOnly cookie |
 | `GET /merchant` | **Ruang Kerja Toko** (guard merchant): kartu Integrasi Delivery App (sakelar + ID/Nama Outlet), form kasir ringkas tanpa menu (pil hanya platform aktif), Dynamic PIN + countdown walk-in, QR, meteran kuota, saldo Toko |
 | `POST /merchant/integrations` | Form handler aktif/nonaktifkan GoFood/GrabFood/ShopeeFood milik toko yang login |
+| `POST /merchant/staking/topup` · `POST /api/merchant/staking/topup` | Top-up staking (min. Rp50rb; cepat +100rb/+500rb atau kustom) → saldo naik, kuota harian +3x top-up, tier dihitung ulang |
 | `GET\|POST /api/merchant/integrations` | Integrasi per merchant via JSON (sesi merchant dipaksa profilnya; tanpa sesi wajib `merchant_id`) |
 | `GET /courier` · `POST /courier/confirm` | **Ruang Kerja Kurir** (guard courier): input cepat Kode Klaim/QR, saldo 30%, bar 10x, riwayat CONFIRMED/AWAITING |
 | `GET /customer` · `POST /customer/confirm` | **Ruang Kerja Konsumen** (guard customer): form Kode Klaim & PIN Langkah ke-2, saldo 50%/65%, bar Dual Milestone, katalog voucher/menu gratis |

@@ -80,6 +80,11 @@ class IntegrationIn(BaseModel):
     merchant_id: int | None = None
 
 
+class TopupIn(BaseModel):
+    amount_idr: int
+    merchant_id: int | None = None
+
+
 class ConfirmIn(BaseModel):
     user_id: int
     confirmation_pin: str
@@ -261,6 +266,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             "merchant_balance": (
                 pod_service.user_token_summary(resolved_db, user["id"]) if user else None
             ),
+            "staking_tiers": pod_service.STAKING_TIERS,
             "integrations": pod_service.list_integrations(resolved_db, merchant["id"]),
             "active_platforms": [
                 i["platform_name"]
@@ -490,6 +496,50 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
         return templates.TemplateResponse(
             request, "merchant.html",
             merchant_context(request, own_merchant, success=success),
+        )
+
+    @app.post("/merchant/staking/topup", name="merchant_staking_topup_form")
+    def merchant_staking_topup_form(
+        request: Request,
+        topup_amount: str = Form(""),
+        custom_amount_idr: str = Form(""),
+        amount_idr: str = Form(""),
+    ):
+        user, blocked = guard_role(request, "merchant")
+        if blocked is not None:
+            return blocked
+        own_merchant = pod_service.get_merchant_for_user(resolved_db, user["id"])
+        if own_merchant is None:
+            return templates.TemplateResponse(
+                request, "home.html",
+                home_context(request, error="Akun merchant ini belum memiliki profil toko."),
+                status_code=400,
+            )
+        raw_amount = amount_idr.strip() or (
+            custom_amount_idr.strip() if topup_amount.strip() in ("", "custom")
+            else topup_amount.strip()
+        )
+        try:
+            outcome = pod_service.topup_staking(
+                resolved_db, merchant_id=own_merchant["id"], amount_idr=raw_amount,
+            )
+        except (ValidationError, MerchantNotFoundError) as exc:
+            return templates.TemplateResponse(
+                request, "merchant.html",
+                merchant_context(request, own_merchant, error=str(exc)),
+                status_code=_error_status(exc),
+            )
+        updated = outcome["merchant"]
+        success = (
+            f"Top-up staking berhasil: +Rp{format_idr(outcome['topup_amount_idr'])} "
+            f"→ saldo staking Rp{format_idr(updated['saldo_staking_idr'])}. "
+            f"Kuota harian bertambah +Rp{format_idr(outcome['quota_added_idr'])} "
+            f"(sekarang Rp{format_idr(updated['kuota_harian_idr'])}/hari, 3x staking). "
+            f"Tier: {updated['staking_tier']['label']}."
+        )
+        return templates.TemplateResponse(
+            request, "merchant.html",
+            merchant_context(request, updated, success=success),
         )
 
     # ------------------------------------------------------------------
@@ -767,6 +817,19 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             return JSONResponse({"detail": str(exc)}, status_code=_error_status(exc))
         return {"integration": saved,
                 "integrations": pod_service.list_integrations(resolved_db, resolved_id)}
+
+    @app.post("/api/merchant/staking/topup")
+    def topup_staking_api(payload: TopupIn, request: Request):
+        resolved_id, error = resolve_merchant_id(request, payload.merchant_id)
+        if error is not None:
+            return error
+        try:
+            outcome = pod_service.topup_staking(
+                resolved_db, merchant_id=resolved_id, amount_idr=payload.amount_idr,
+            )
+        except (ValidationError, MerchantNotFoundError) as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=_error_status(exc))
+        return outcome
 
     @app.post("/api/orders")
     def create_order_api(payload: OrderIn, request: Request):

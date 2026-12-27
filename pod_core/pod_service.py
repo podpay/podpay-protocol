@@ -38,7 +38,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .database import (
+    DAILY_QUOTA_MULTIPLIER,
     DEFAULT_MERCHANT,
+    DEFAULT_STAKING_IDR,
     GENESIS_PREV_HASH,
     connect,
     init_db,
@@ -88,6 +90,33 @@ INTEGRATION_PLATFORM_NAMES = {
     "SHOPEEFOOD": "ShopeeFood",
 }
 PLATFORM_TO_INTEGRATION = {v: k for k, v in INTEGRATION_PLATFORM_NAMES.items()}
+
+# Progressive Staking Tiers — tier ditentukan oleh saldo staking terkini.
+# Setiap top-up menaikkan kuota harian otomatis sebesar QUOTA_MULTIPLIER x.
+QUOTA_MULTIPLIER = DAILY_QUOTA_MULTIPLIER
+MIN_TOPUP_IDR = 50_000
+STAKING_TIERS = [
+    {"level": 1, "name": "Starter", "min_staking_idr": 100_000,
+     "label": "Tier 1 — Starter",
+     "description": "Mulai dari Rp100rb · kuota dasar Rp300rb/hari."},
+    {"level": 2, "name": "Growing", "min_staking_idr": 500_000,
+     "label": "Tier 2 — Growing",
+     "description": "Staking Rp500rb ke atas · kuota harian >= Rp1,5jt."},
+    {"level": 3, "name": "Super", "min_staking_idr": 1_000_000,
+     "label": "Tier 3 — Super",
+     "description": "Staking Rp1jt+ · kuota harian >= Rp3jt."},
+]
+
+
+def tier_for_staking(saldo_staking_idr: int) -> dict:
+    """Tier Mitra tertinggi yang terpenuhi saldo staking saat ini."""
+    saldo = int(saldo_staking_idr or 0)
+    current = {"level": 0, "name": "Belum Bertier", "min_staking_idr": 0,
+               "label": "Belum Bertier", "description": "Staking di bawah Rp100.000."}
+    for tier in STAKING_TIERS:
+        if saldo >= tier["min_staking_idr"]:
+            current = dict(tier)
+    return current
 
 MIN_AMOUNT_IDR = 10_000
 IDR_PER_POD = 1_000
@@ -389,6 +418,7 @@ def _merchant_dict(row: sqlite3.Row) -> dict:
         round(100.0 * data["kuota_terpakai_idr"] / data["kuota_harian_idr"], 2)
         if data["kuota_harian_idr"] > 0 else 0.0
     )
+    data["staking_tier"] = tier_for_staking(data["saldo_staking_idr"])
     return data
 
 
@@ -601,9 +631,11 @@ def register_user(
 ) -> dict:
     """Daftarkan akun baru: users + wallet unik (+ profil merchant bila Merchant).
 
-    Merchant baru otomatis mendapat profil toko dengan saldo staking awal
-    demo (Rp1.000.000) dan kuota harian demo (Rp500.000) — sama seperti
-    merchant demo bawaan. Mengembalikan ``{"user": ..., "merchant": ...|None}``.
+    Merchant baru otomatis mendapat profil toko dengan staking awal UMKM
+    ramah-pemula Rp100.000 dan Kuota Harian 3x staking (Rp300.000/hari,
+    Tier 1 Starter) — merchant dapat menaikannya kapan saja lewat
+    ``topup_staking``. DB baru memakai nilai yang sama untuk merchant demo.
+    Mengembalikan ``{"user": ..., "merchant": ...|None}``.
     """
     init_db(db_path)
     name = str(full_name or "").strip()
@@ -882,6 +914,63 @@ def _assert_platform_active(conn: sqlite3.Connection, merchant_id: int, canonica
             f"Aktifkan dulu di kartu Integrasi Delivery App (isi ID/Nama Outlet), "
             f"atau pakai mode DIRECT_WALKIN."
         )
+
+
+def topup_staking(db_path: str | Path, *, merchant_id: int, amount_idr) -> dict:
+    """Top-up staking satu merchant: saldo += amount, kuota harian += 3x amount.
+
+    Minimum satu kali top-up Rp50.000 (pilihan cepat umum: +Rp100.000 /
+    +Rp500.000, atau nominal kustom). Kenaikan kuota langsung berlaku hari
+    ini juga (kuota terpakai tidak berubah) dan tier mitra dihitung ulang
+    dari saldo baru. Penulisan atomik dalam satu transaksi.
+    """
+    init_db(db_path)
+    amount = parse_amount_idr(amount_idr)
+    if amount < MIN_TOPUP_IDR:
+        raise ValidationError(
+            f"Top-up staking minimum Rp50.000 (nominal diminta Rp{amount:,})."
+        )
+    quota_added = amount * QUOTA_MULTIPLIER
+
+    conn = connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM merchants WHERE id = ?", (int(merchant_id),)
+        ).fetchone()
+        if row is None:
+            conn.execute("ROLLBACK")
+            raise MerchantNotFoundError(f"Merchant id={merchant_id} tidak ditemukan.")
+        tier_before = tier_for_staking(row["saldo_staking_idr"])
+        conn.execute(
+            """
+            UPDATE merchants
+            SET saldo_staking_idr = saldo_staking_idr + ?,
+                kuota_harian_idr = kuota_harian_idr + ?
+            WHERE id = ?
+            """,
+            (amount, quota_added, int(merchant_id)),
+        )
+        conn.execute("COMMIT")
+    except MerchantNotFoundError:
+        raise
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+    merchant = get_merchant(db_path, int(merchant_id))
+    return {
+        "merchant": merchant,
+        "topup_amount_idr": amount,
+        "quota_added_idr": quota_added,
+        "tier_before": tier_before,
+        "tier_after": merchant["staking_tier"],
+    }
 
 
 def list_user_claims(

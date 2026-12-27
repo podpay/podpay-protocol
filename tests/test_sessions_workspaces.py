@@ -103,8 +103,9 @@ class TestRegistration(WorkspaceBase):
         profile = pod_service.get_merchant_for_user(self.db, user["id"])
         self.assertIsNotNone(profile)
         self.assertEqual(profile["nama_toko"], "Warung Maju Jaya")
-        self.assertEqual(profile["saldo_staking_idr"], 1_000_000)
-        self.assertEqual(profile["kuota_harian_idr"], 500_000)
+        # Default UMKM ramah-pemula: staking Rp100.000, kuota 3x = Rp300.000.
+        self.assertEqual(profile["saldo_staking_idr"], 100_000)
+        self.assertEqual(profile["kuota_harian_idr"], 300_000)
         self.assertEqual(profile["user_id"], user["id"])
 
     def test_register_merchant_requires_shop_name(self):

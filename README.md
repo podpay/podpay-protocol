@@ -159,7 +159,8 @@ Unlock** terpenuhi: Konsumen ≥5x transaksi **dan** akumulasi belanja
   dengan login cepat akun demo, plus **form Daftar Akun Baru** (Nama
   Lengkap, Username/No. HP, Peran, Nama Toko khusus Merchant) yang
   otomatis membuat akun `users`, wallet Devnet unik, dan profil merchant
-  dengan staking awal demo.
+  dengan staking awal UMKM **Rp100.000** (Kuota Harian **Rp300.000** = 3x
+  staking, Tier 1 Starter) — dapat dinaikkan kapan saja lewat Top-Up Staking.
 - Sesi login disimpan sebagai cookie **HttpOnly bertanda tangan
   HMAC-SHA256**; tombol *Keluar / Ganti Peran* ada di header. Link QR
   `/claim/{code}` tetap publik dan mengenali sesi yang sedang login.
@@ -168,7 +169,7 @@ Unlock** terpenuhi: Konsumen ≥5x transaksi **dan** akumulasi belanja
 
 | Ruang Kerja | Fokus |
 |---|---|
-| **`/merchant` — Toko** | Kasir 3 mode transaksi, Dynamic Counter PIN + countdown 3 menit, QR Pembeli & Kurir instan, meteran kuota staking harian, saldo token bagian Toko (15%/25%) |
+| **`/merchant` — Toko** | Kasir 3 mode transaksi, Dynamic Counter PIN + countdown 3 menit, QR Pembeli & Kurir instan, meteran kuota staking harian, **Top-Up Staking & Tier Mitra**, saldo token bagian Toko (15%/25%) |
 | **`/courier` — Kurir** | Input cepat Kode Klaim / scan QR penjemputan, saldo bagian Kurir (30%), bar progres menuju 10x Pengantaran Tervalidasi, riwayat `CONFIRMED_MINTED` vs `AWAITING_HANDSHAKE` |
 | **`/customer` — Konsumen** | Form Kode Klaim & PIN Langkah ke-2 Handshake, saldo bagian Konsumen (50%/65%), bar progres Dual Milestone Unlock (5x transaksi & Rp100.000), katalog penukaran voucher/menu gratis |
 
@@ -200,7 +201,23 @@ handshake, split token per akun) beserta tautan langsung ke
 
 - **Merchant Staking & kuota harian** — nominal tiap blok ter-reservasi
   dari kuota staking toko sejak Tahap 1, terlepas otomatis saat blok
-  kedaluwarsa, reset harian (UTC).
+  kedaluwarsa, reset harian (UTC). Merchant baru mulai ramah-pemula:
+  staking **Rp100.000 → kuota Rp300.000/hari**.
+
+### Progressive Merchant Staking & Top-Up
+
+| Tier Mitra | Syarat saldo staking | Kuota harian (3x staking) |
+|---|---|---|
+| **Tier 1 — Starter** | ≥ Rp100rb | ≥ Rp300rb/hari |
+| **Tier 2 — Growing** | ≥ Rp500rb | ≥ Rp1,5jt/hari |
+| **Tier 3 — Super** | ≥ Rp1jt+ | ≥ Rp3jt/hari |
+
+Pemilik toko dapat **top-up staking** kapan saja dari kartu *Top-Up
+Staking & Tier Mitra* di `/merchant` (pilihan cepat +Rp100.000 /
++Rp500.000 atau nominal kustom, minimum Rp50.000) maupun endpoint
+`POST /api/merchant/staking/topup`. Setiap top-up langsung menambah
+saldo staking dan **Kuota Harian otomatis bertambah 3x nilai top-up**
+(berlaku hari ini juga), dengan tier dihitung ulang dari saldo baru.
 - **Solana Devnet dengan fallback** — bukti dicatat sebagai transaksi
   Memo saat handshake selesai; mode `offline` dan kegagalan jaringan apa
   pun otomatis beralih ke signature simulasi deterministik sehingga
@@ -356,8 +373,9 @@ pod-protocol/
 - [x] **Fase 2 — Ekosistem PODPAY:** 5 Pilar, 3 mode (delivery/self pick-up/walk-in), chained hash, 2-step handshake, split 4-way/3-way + halving, dual milestone unlock, PODPAY Scan
 - [x] **Fase 3 — Pintu Masuk & Ruang Kerja:** landing terpadu, pendaftaran akun, sesi cookie, workspace Merchant/Courier/Customer
 - [x] **Fase 4 — Integrasi Delivery Eksternal:** aktivasi GoFood/GrabFood/ShopeeFood per merchant, gating platform aktif, kasir tanpa input menu
-- [ ] **Fase 5 — Produksi:** autentikasi sungguhan (password ter-hash / wallet connect), ledger penebusan voucher, SPL Token asli saat `unlocked`, job unlock berkala
-- [ ] **Fase 6 — Skala & Ekosistem:** webhook/API resmi delivery app, multi-merchant & top-up staking, indexer rekonsiliasi signature simulasi → on-chain, PWA/aplikasi mobile, audit smart contract & mainnet
+- [x] **Fase 5 — Progressive Staking:** staking awal UMKM Rp100rb (kuota 3x = Rp300rb/hari), Top-Up Staking bertingkat & Tier Mitra (Starter/Growing/Super)
+- [ ] **Fase 6 — Produksi:** autentikasi sungguhan (password ter-hash / wallet connect), ledger penebusan voucher, SPL Token asli saat `unlocked`, job unlock berkala
+- [ ] **Fase 7 — Skala & Ekosistem:** webhook/API resmi delivery app, onboarding multi-merchant massal, indexer rekonsiliasi signature simulasi → on-chain, PWA/aplikasi mobile, audit smart contract & mainnet
 
 ---
 

@@ -44,6 +44,32 @@
     </div>
   </section>
 
+  <!-- Top-Up Staking & Tier Mitra -->
+  <section class="bg-white rounded-2xl shadow-sm p-5">
+    <div class="flex flex-wrap items-baseline gap-x-3 mb-1">
+      <h2 class="font-bold text-lg">Top-Up Staking &amp; Tier Mitra</h2>
+      <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">{{ merchant.staking_tier.label }}</span>
+      <span class="text-xs text-slate-500">Staking Rp{{ merchant.saldo_staking_idr | idr }} · Kuota Harian Rp{{ merchant.kuota_harian_idr | idr }} (3x staking)</span>
+    </div>
+    <p class="text-xs text-slate-500 mb-4">Minimum top-up Rp50.000. Setiap top-up langsung menambah Kuota Harian sebesar <strong>3x nilai top-up</strong> (berlaku hari ini juga).</p>
+    <div class="grid sm:grid-cols-3 gap-3 mb-4">
+      {% for t in staking_tiers %}
+      <div class="border rounded-2xl p-3 text-center {% if merchant.staking_tier.level == t.level %}border-indigo-500 bg-indigo-50 ring-1 ring-indigo-400{% else %}border-slate-200 bg-slate-50{% endif %}">
+        <p class="font-extrabold text-sm">{{ t.label }}</p>
+        <p class="text-[11px] text-slate-500 mt-0.5">{{ t.description }}</p>
+        {% if merchant.staking_tier.level == t.level %}<p class="text-[11px] font-bold text-indigo-700 mt-1">Tier Anda saat ini</p>{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    <form method="post" action="/merchant/staking/topup" class="flex flex-wrap items-center gap-2">
+      <button type="submit" name="topup_amount" value="100000" class="bg-slate-900 hover:bg-slate-700 text-white text-sm font-bold px-4 py-2.5 rounded-xl">+Rp100.000</button>
+      <button type="submit" name="topup_amount" value="500000" class="bg-slate-900 hover:bg-slate-700 text-white text-sm font-bold px-4 py-2.5 rounded-xl">+Rp500.000</button>
+      <input type="number" name="custom_amount_idr" min="50000" step="1" placeholder="Nominal kustom (min Rp50.000)" inputmode="numeric"
+             class="border border-slate-300 rounded-xl px-3 py-2.5 w-52 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+      <button type="submit" name="topup_amount" value="custom" class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold px-4 py-2.5 rounded-xl">Top-Up Kustom</button>
+    </form>
+  </section>
+
   {% if merchant_balance %}
   <section class="bg-white rounded-2xl shadow-sm p-5">
     <div class="flex flex-wrap items-baseline gap-x-3 mb-3">

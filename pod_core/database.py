@@ -25,11 +25,17 @@ DEFAULT_DB_PATH = BASE_DIR / "data" / "pod_mvp.db"
 
 GENESIS_PREV_HASH = "0" * 64
 
-# Merchant demo bawaan (satu toko dulu).
+# Aturan Staking UMKM ramah-pemula: merchant baru mulai dari staking
+# Rp100.000 dengan Kuota Harian = 3x staking (Rp300.000/hari). Nilai ini
+# dipakai merchant demo pada DB baru maupun setiap Merchant yang mendaftar.
+# DB lama yang sudah terisi tidak diubah oleh seed (nilai existing dipertahankan).
+DEFAULT_STAKING_IDR = 100_000
+DAILY_QUOTA_MULTIPLIER = 3
+
 DEFAULT_MERCHANT = {
     "nama_toko": "Toko Demo PODPAY",
-    "saldo_staking_idr": 1_000_000,
-    "kuota_harian_idr": 500_000,
+    "saldo_staking_idr": DEFAULT_STAKING_IDR,
+    "kuota_harian_idr": DEFAULT_STAKING_IDR * DAILY_QUOTA_MULTIPLIER,
 }
 
 # Akun demo siap pakai. Statistik awal customer/courier adalah riwayat demo

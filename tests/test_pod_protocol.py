@@ -515,14 +515,15 @@ class TestQuotaDuplicateLegacy(PodTestBase):
         self.assertEqual(self.count("pod_orders"), 0)
 
     def test_daily_quota_reset(self):
-        self.create(amount_idr=500_000)
+        # Default demo baru: staking Rp100.000, kuota harian Rp300.000.
+        self.create(amount_idr=300_000)
         conn = connect(self.db)
         try:
             conn.execute("UPDATE merchants SET kuota_date='2000-01-01' WHERE id=1")
         finally:
             conn.close()
-        self.create(order_id="GF-NEWDAY", pickup_pin="7777", amount_idr=500_000)
-        self.assertEqual(self.merchant()["kuota_terpakai_idr"], 500_000)
+        self.create(order_id="GF-NEWDAY", pickup_pin="7777", amount_idr=300_000)
+        self.assertEqual(self.merchant()["kuota_terpakai_idr"], 300_000)
         self.assertEqual(self.merchant()["kuota_date"], today_utc())
 
 
