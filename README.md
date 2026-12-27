@@ -138,8 +138,8 @@ saja langsung terdeteksi.
 - **Tahap 2 — Konfirmasi Konsumen:** QR dibuka, akun dipilih, PIN
   dimasukkan → status `CONFIRMED_MINTED`, token ter-mint, bukti dicatat
   ke Solana Devnet.
-- **Kedaluwarsa otomatis:** melewati `expires_at` (3 menit walk-in,
-  15 menit aplikasi) tanpa konfirmasi → `EXPIRED` (orphaned, token
+- **Kedaluwarsa otomatis:** melewati `expires_at` (30 menit walk-in,
+  60 menit aplikasi) tanpa konfirmasi → `EXPIRED` (orphaned, token
   tidak pernah ter-mint, reservasi kuota dilepas). Tidak ada tombol
   batal dari admin.
 
@@ -180,7 +180,7 @@ Unlock** terpenuhi: Konsumen ≥5x transaksi **dan** akumulasi belanja
 
 | Ruang Kerja | Fokus |
 |---|---|
-| **`/merchant` — Toko** | Kasir 3 mode transaksi, Dynamic Counter PIN + countdown 3 menit, QR Pembeli & Kurir instan, meteran kuota staking harian, **Top-Up Staking & Tier Mitra**, saldo token bagian Toko (15%/25%) |
+| **`/merchant` — Toko** | Kasir 3 mode transaksi, Dynamic Counter PIN + countdown 30 menit, QR Pembeli & Kurir instan, meteran kuota staking harian, **Top-Up Staking & Tier Mitra**, saldo token bagian Toko (15%/25%) |
 | **`/courier` — Kurir** | Kartu **Integrasi Aplikasi Driver** (GoFood/Grab/Shopee Driver) dengan sakelar + kode driver/plat opsional & badge aktif, input cepat Kode Klaim / scan QR penjemputan, saldo bagian Kurir (30%), bar progres menuju 10x Pengantaran Tervalidasi, riwayat `CONFIRMED_MINTED` vs `AWAITING_HANDSHAKE` |
 | **`/customer` — Konsumen** | Form Kode Klaim & PIN Langkah ke-2 Handshake, saldo bagian Konsumen (50%/65%), bar progres Dual Milestone Unlock (5x transaksi & Rp100.000), katalog penukaran voucher/menu gratis |
 
@@ -229,7 +229,7 @@ Transaksi, (2) POD Bonus Referral, (3) Total POD Ter-mint** + Terkunci/Terbuka/M
 ### Direct Walk-In dengan Dynamic Counter PIN
 
 Untuk pembelian langsung di toko (`PODPAY_WALKIN`), sistem otomatis
-menerbitkan **Dynamic Counter PIN 4-digit yang berlaku 3 menit** di
+menerbitkan **Dynamic Counter PIN 4-digit yang berlaku 30 menit** di
 layar kasir (plus kolom catatan pesanan/menu opsional) untuk dimasukkan
 Konsumen sebagai konfirmasi — tanpa aplikasi apa pun.
 

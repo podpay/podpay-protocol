@@ -89,6 +89,21 @@
   <section class="bg-white rounded-2xl shadow-sm p-5">
     <h2 class="font-bold text-lg mb-1">Penjemputan Cepat — Input Kode Klaim / QR</h2>
     <p class="text-xs text-slate-500 mb-4">Pindai QR penjemputan lalu masukkan kode + PIN dari aplikasi ojol. Atau buka tautan QR seperti biasa — sesi Kurirmu otomatis dikenali di halaman klaim.</p>
+
+    <!-- Pemindai QR kamera / galeri -->
+    <div class="mb-4 border border-slate-200 rounded-2xl p-4 bg-slate-50">
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" id="qr-scan-start" class="bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold px-4 py-2.5 rounded-xl">Scan QR via Kamera</button>
+        <button type="button" id="qr-scan-stop" class="hidden bg-slate-200 hover:bg-slate-300 text-slate-800 text-sm font-bold px-4 py-2.5 rounded-xl">Hentikan Kamera</button>
+        <label class="bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-sm font-bold px-4 py-2.5 rounded-xl cursor-pointer">
+          Scan dari Gambar/Galeri
+          <input type="file" id="qr-file-input" accept="image/*" class="hidden" />
+        </label>
+        <span id="qr-scan-status" class="text-xs text-slate-500">Arahkan kamera ke QR penjemputan.</span>
+      </div>
+      <div id="qr-reader" class="mt-3 hidden max-w-sm overflow-hidden rounded-xl bg-black"></div>
+    </div>
+
     <form method="post" action="/courier/confirm" class="grid sm:grid-cols-3 gap-3">
       <div class="sm:col-span-1">
         <label for="claim_code" class="block text-sm font-medium mb-1">Kode Klaim</label>
@@ -127,4 +142,102 @@
   </section>
 </main>
 <footer class="text-center text-[11px] text-slate-400 pb-6">PODPAY Kurir · 30% bagian kurir ter-mint saat handshake Konsumen selesai</footer>
+
+{% endblock %}
+
+{% block scripts %}
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script>
+(function () {
+  var startBtn = document.getElementById('qr-scan-start');
+  var stopBtn = document.getElementById('qr-scan-stop');
+  var fileInput = document.getElementById('qr-file-input');
+  var statusEl = document.getElementById('qr-scan-status');
+  var readerEl = document.getElementById('qr-reader');
+  var codeInput = document.getElementById('claim_code');
+  var pinInput = document.getElementById('confirmation_pin');
+  var scanner = null;
+  var running = false;
+
+  function setStatus(msg, isErr) {
+    if (!statusEl) return;
+    statusEl.textContent = msg;
+    statusEl.className = 'text-xs ' + (isErr ? 'text-red-600' : 'text-slate-500');
+  }
+  function extractClaimCode(raw) {
+    var s = (raw || '').trim();
+    if (!s) return '';
+    try {
+      var u = new URL(s, window.location.origin);
+      var m = u.pathname.match(/\/claim\/([^\/?#]+)/i);
+      if (m) return decodeURIComponent(m[1]).trim();
+    } catch (e) {}
+    var m2 = s.match(/\/claim\/([^\/?#]+)/i);
+    if (m2) return decodeURIComponent(m2[1]).trim();
+    return s;
+  }
+  async function stopCamera() {
+    if (scanner && running) {
+      try { await scanner.stop(); } catch (e) {}
+      try { await scanner.clear(); } catch (e) {}
+    }
+    running = false;
+    if (readerEl) { readerEl.classList.add('hidden'); readerEl.innerHTML = ''; }
+    if (stopBtn) stopBtn.classList.add('hidden');
+    if (startBtn) startBtn.classList.remove('hidden');
+  }
+  async function onScanSuccess(decodedText) {
+    var code = extractClaimCode(decodedText);
+    if (!code) { setStatus('QR terbaca, tapi kode klaim tidak ditemukan.', true); return; }
+    if (codeInput) codeInput.value = code;
+    setStatus('QR terbaca: ' + code + '. Masukkan PIN konfirmasi.', false);
+    await stopCamera();
+    if (pinInput) { pinInput.focus(); }
+  }
+  async function startCamera() {
+    if (!window.Html5Qrcode) { setStatus('Library pemindai QR belum termuat. Cek koneksi internet.', true); return; }
+    try {
+      if (!scanner) scanner = new Html5Qrcode('qr-reader');
+      if (readerEl) readerEl.classList.remove('hidden');
+      startBtn.classList.add('hidden');
+      stopBtn.classList.remove('hidden');
+      setStatus('Membuka kamera belakang...', false);
+      await scanner.start(
+        { facingMode: 'environment' },
+        { fps: 10, qrbox: { width: 220, height: 220 } },
+        onScanSuccess,
+        function () {}
+      );
+      running = true;
+      setStatus('Kamera aktif. Arahkan ke QR Code klaim.', false);
+    } catch (e) {
+      running = false;
+      if (readerEl) readerEl.classList.add('hidden');
+      stopBtn.classList.add('hidden');
+      startBtn.classList.remove('hidden');
+      setStatus('Gagal membuka kamera: ' + (e && e.message ? e.message : e) + '. Coba izinkan kamera atau gunakan scan gambar.', true);
+    }
+  }
+  async function scanFile(file) {
+    if (!file) return;
+    if (!window.Html5Qrcode) { setStatus('Library pemindai QR belum termuat.', true); return; }
+    try {
+      await stopCamera();
+      var tmp = new Html5Qrcode('qr-reader');
+      var text = await tmp.scanFile(file, true);
+      try { await tmp.clear(); } catch(e) {}
+      await onScanSuccess(text);
+    } catch (e) {
+      setStatus('Gagal membaca QR dari gambar. Coba foto yang lebih jelas.', true);
+    } finally {
+      if (fileInput) fileInput.value = '';
+    }
+  }
+
+  if (startBtn) startBtn.addEventListener('click', startCamera);
+  if (stopBtn) stopBtn.addEventListener('click', async function(){ await stopCamera(); setStatus('Kamera dihentikan.', false); });
+  if (fileInput) fileInput.addEventListener('change', function(e){ scanFile(e.target.files && e.target.files[0]); });
+  window.addEventListener('beforeunload', function(){ if (scanner && running) { try { scanner.stop(); } catch(e) {} } });
+})();
+</script>
 {% endblock %}

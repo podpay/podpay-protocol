@@ -3,7 +3,7 @@
 Jalankan dari root proyek:  python -m unittest discover -s tests -v
 
 Mencakup: akun pengguna & seed demo, minimum Rp10.000, 3 mode transaksi,
-Dynamic Counter PIN 3 menit, Unified Chained Hash, 2-step handshake,
+Dynamic Counter PIN 30 menit, Unified Chained Hash, 2-step handshake,
 kedaluwarsa EXPIRED, 4-way/3-way split + halving, Dual Milestone Unlock,
 halaman /explorer, migrasi DB Fase 1, dan flows web/API.
 """
@@ -213,7 +213,7 @@ class TestThreeModes(PodTestBase):
         self.assertEqual(roles, {"customer", "merchant", "protocol"})
         self.assertEqual(result["split"], {"customer": 33, "merchant": 12, "protocol": 5})
 
-    def test_walkin_dynamic_pin_and_3min_expiry(self):
+    def test_walkin_dynamic_pin_and_30min_expiry(self):
         now = datetime(2026, 12, 26, 10, 0, 0, tzinfo=timezone.utc)
         result = self.create(tx_mode="DIRECT_WALKIN", platform=None,
                              order_id=None, pickup_pin=None, now=now)
@@ -223,9 +223,18 @@ class TestThreeModes(PodTestBase):
         self.assertRegex(order["pickup_pin"], r"^\d{4}$")
         created = pod_service._parse_iso(order["created_at"])
         expires = pod_service._parse_iso(order["expires_at"])
-        self.assertEqual((expires - created).total_seconds(), 180)
+        self.assertEqual((expires - created).total_seconds(), 1800)
         self.assertIsNone(result["courier_claim"])
         self.assertEqual(result["split"], {"customer": 33, "merchant": 12, "protocol": 5})
+
+    def test_delivery_and_self_pickup_60min_expiry(self):
+        now = datetime(2026, 12, 26, 10, 0, 0, tzinfo=timezone.utc)
+        delivery = self.create(tx_mode="DELIVERY_APP", platform="GoFood", order_id="GF-TTL-1", pickup_pin="1111", now=now)
+        pickup = self.create(tx_mode="APP_SELF_PICKUP", platform="GoFood", order_id="GF-TTL-2", pickup_pin="2222", now=now)
+        for result in (delivery, pickup):
+            created = pod_service._parse_iso(result["order"]["created_at"])
+            expires = pod_service._parse_iso(result["order"]["expires_at"])
+            self.assertEqual((expires - created).total_seconds(), 3600)
 
     def test_dynamic_pin_format(self):
         for _ in range(100):
@@ -389,17 +398,21 @@ class TestExpiry(PodTestBase):
         # sweep real-time (get_merchant dsb.) tidak meng-expire lebih dulu.
         return datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=1)
 
-    def test_walkin_expires_after_3_minutes_and_releases_quota(self):
+    def test_walkin_expires_after_30_minutes_and_releases_quota(self):
         t0 = self._future_base()
         result = self.create(tx_mode="DIRECT_WALKIN", now=t0)
         pin = result["order"]["pickup_pin"]
         self.assertEqual(self.merchant()["kuota_terpakai_idr"], 50_000)
 
+        # Masih valid sebelum 30 menit.
+        still_valid = pod_service.expire_stale_orders(self.db, now=t0 + timedelta(seconds=1799))
+        self.assertEqual(still_valid, [])
+
         with self.assertRaises(HandshakeExpiredError):
             pod_service.confirm_claim(
                 self.db, result["customer_claim"]["claim_code"],
                 user_id=self.demo_customer()["id"], confirmation_pin=pin,
-                solana_client=self.fake_solana, now=t0 + timedelta(seconds=181),
+                solana_client=self.fake_solana, now=t0 + timedelta(seconds=1801),
             )
         row = self.order_row(result["order"]["order_id"])
         self.assertEqual(row["handshake_status"], "EXPIRED")
@@ -421,9 +434,11 @@ class TestExpiry(PodTestBase):
     def test_app_mode_sweep_expires_once(self):
         t0 = self._future_base()
         result = self.create(now=t0)
-        expired = pod_service.expire_stale_orders(self.db, now=t0 + timedelta(seconds=901))
+        # Belum kedaluwarsa sebelum 60 menit.
+        self.assertEqual(pod_service.expire_stale_orders(self.db, now=t0 + timedelta(seconds=3599)), [])
+        expired = pod_service.expire_stale_orders(self.db, now=t0 + timedelta(seconds=3601))
         self.assertEqual(expired, [result["order"]["id"]])
-        again = pod_service.expire_stale_orders(self.db, now=t0 + timedelta(seconds=1000))
+        again = pod_service.expire_stale_orders(self.db, now=t0 + timedelta(seconds=4000))
         self.assertEqual(again, [])  # idempoten: kuota tidak dilepas dua kali
         self.assertEqual(self.merchant()["kuota_terpakai_idr"], 0)
 

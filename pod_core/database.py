@@ -177,7 +177,7 @@ DEMO_ANNOUNCEMENTS = [
             "ter-reservasi. Tahap 2: konsumen memindai QR, memilih akun, dan "
             "memasukkan PIN yang sama — blok berubah menjadi CONFIRMED_MINTED, "
             "token terbagi (split) dan buktinya dicatat ke Solana Devnet. "
-            "Tanpa konfirmasi sampai batas waktu (3 menit walk-in, 15 menit "
+            "Tanpa konfirmasi sampai batas waktu (30 menit walk-in, 60 menit "
             "aplikasi), blok otomatis EXPIRED."
         ),
         "is_pinned": 1,

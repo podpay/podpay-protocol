@@ -175,7 +175,7 @@
                  class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
         </div>
         <p id="walkin-note" class="hidden text-sm bg-indigo-50 border border-indigo-100 text-indigo-800 rounded-xl px-3 py-2.5">
-          Mode <strong>DIRECT_WALKIN</strong>: Order ID &amp; Dynamic Counter PIN 4-digit dibuat sistem, berlaku <strong>3 menit</strong>. Tunjukkan PIN dari layar hasil ke Konsumen.
+          Mode <strong>DIRECT_WALKIN</strong>: Order ID &amp; Dynamic Counter PIN 4-digit dibuat sistem, berlaku <strong>30 menit</strong>. Tunjukkan PIN dari layar hasil ke Konsumen.
         </p>
         <div id="walkin-fields" class="hidden">
           <label for="order_note" class="block text-sm font-medium mb-1">Catatan Pesanan / Menu <span class="text-slate-400 font-normal">(opsional, khusus walk-in)</span></label>
@@ -330,7 +330,7 @@
   }
   if (modeSel) { modeSel.addEventListener("change", syncMode); syncMode(); }
 
-  // Countdown Dynamic PIN walk-in (3 menit) dari expires_at server (UTC ISO).
+  // Countdown Dynamic PIN walk-in (30 menit) dari expires_at server (UTC ISO).
   var cd = document.getElementById("pin-countdown");
   if (cd && cd.getAttribute("data-expires-at")) {
     var target = new Date(cd.getAttribute("data-expires-at")).getTime();

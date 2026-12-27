@@ -179,12 +179,18 @@ class TestLoginGuards(WorkspaceBase):
         courier = self.http.get("/courier").text
         for needle in ("Ruang Kerja Kurir", "POD dari Transaksi", "bagian kurir 30%", "10x Pengantaran", "Riwayat Pengantaran"):
             self.assertIn(needle, courier)
+        # Scanner QR kamera/galeri tersedia di ruang kurir.
+        for needle in ("Scan QR via Kamera", "qr-reader", "qr-file-input", "html5-qrcode", "Scan dari Gambar/Galeri"):
+            self.assertIn(needle, courier)
         self.logout()
 
         self.login("sari")
         customer = self.http.get("/customer").text
         for needle in ("Ruang Kerja Konsumen", "POD dari Transaksi", "porsi konsumen 50%/65%",
                        "Dual Milestone", "ES-TEH-GRATIS", "MENU-GRATIS-1"):
+            self.assertIn(needle, customer)
+        # Scanner QR kamera/galeri tersedia di ruang konsumen.
+        for needle in ("Scan QR via Kamera", "qr-reader", "qr-file-input", "html5-qrcode", "Scan dari Gambar/Galeri"):
             self.assertIn(needle, customer)
         self.logout()
 

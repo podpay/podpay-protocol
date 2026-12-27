@@ -7,7 +7,7 @@ Aturan inti yang ditegakkan modul ini (lihat BLUEPRINT.md):
      Order ID + PIN aplikasi, ada kurir → **4-Way Split** 50/30/15/5.
    - ``APP_SELF_PICKUP``: aplikasi tanpa kurir → **3-Way Split** 65/25/10.
    - ``DIRECT_WALKIN``  : beli langsung di toko (`PODPAY_WALKIN`) — sistem
-     menerbitkan Dynamic Counter PIN 4-digit berlaku 3 menit → **3-Way Split**.
+     menerbitkan Dynamic Counter PIN 4-digit berlaku 30 menit → **3-Way Split**.
 2. **Minimal transaksi valid Rp10.000** — di bawah itu ditolak, tidak tercatat.
 3. **Mint-on-PoD + Halving**: total mint dasar 1 POD per Rp1.000, nol
    pre-mine, dan berkurang separuh tiap ``HALVING_INTERVAL`` blok.
@@ -124,8 +124,8 @@ IDR_PER_POD = 1_000
 POD_REFERENCE_IDR = IDR_PER_POD  # 1 POD = Rp1.000
 HALVING_INTERVAL = 100  # blok; tiap interval total mint dasar separuhnya
 
-WALKIN_TTL_SECONDS = 180        # Dynamic Counter PIN berlaku 3 menit
-APP_HANDSHAKE_TTL_SECONDS = 900  # konfirmasi aplikasi: 15 menit
+WALKIN_TTL_SECONDS = 1800       # Dynamic Counter PIN berlaku 30 menit (waktu masak/WA)
+APP_HANDSHAKE_TTL_SECONDS = 3600  # konfirmasi aplikasi: 60 menit
 
 STATUS_AWAITING = "AWAITING_HANDSHAKE"
 STATUS_CONFIRMED = "CONFIRMED_MINTED"
@@ -1690,7 +1690,7 @@ def create_pod(
     """Buat transaksi PODPAY Tahap 1: reservasi kuota + blok AWAITING_HANDSHAKE.
 
     Untuk ``DIRECT_WALKIN``, platform/order_id/PIN dibuat sistem
-    (PIN dinamis 4-digit, kedaluwarsa 3 menit) — input kasir untuk
+    (PIN dinamis 4-digit, kedaluwarsa 30 menit) — input kasir untuk
     ketiganya diabaikan. Mode aplikasi (DELIVERY_APP/APP_SELF_PICKUP)
     hanya boleh dari platform delivery yang **diaktifkan merchant ini**
     (lihat merchant_integrations); kasir tidak pernah menginput menu —

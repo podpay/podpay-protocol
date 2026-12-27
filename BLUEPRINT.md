@@ -97,7 +97,7 @@ kuota staking toko TER-RESERVASI     token ter-mint (LOCKED),
   Kurir dapat mengonfirmasi bagiannya lebih dulu (tercatat atas akunnya),
   tetapi minting tetap menunggu Konsumen.
 * Kedaluwarsa bersifat **lazy & otomatis** (disapu pada setiap pembacaan):
-  aplikasi 15 menit (`APP_HANDSHAKE_TTL_SECONDS=900`), walk-in 3 menit.
+  aplikasi 60 menit (`APP_HANDSHAKE_TTL_SECONDS=900`), walk-in 3 menit.
   **Tidak ada tombol batal dari admin.**
 
 ### Dual Milestone Unlock (bagian dari Pilar 2 & 5)
@@ -215,7 +215,7 @@ pada form konfirmasi.
 | PIN Tahap 1 | PIN resmi aplikasi | PIN resmi aplikasi | **Dynamic Counter PIN 4-digit** dari sistem |
 | Split | 4-way 50/30/15/5 | 3-way 65/25/10 | 3-way 65/25/10 |
 | Kurir | ada (QR Kurir) | tidak ada | tidak ada |
-| Kedaluwarsa handshake | 15 menit | 15 menit | **3 menit** (`expires_at`) |
+| Kedaluwarsa handshake | 60 menit | 60 menit | **3 menit** (`expires_at`) |
 
 Ruang Kerja Toko (`/merchant`, khusus role merchant) menampilkan pilihan
 mode; field aplikasi disembunyikan untuk DIRECT_WALKIN, dan hasil walk-in
@@ -465,7 +465,7 @@ klaim & URL tetap tercetak sebagai teks bila CDN tak terjangkau.
   rahasia sesaat). Produksi: simpan hanya HMAC/PIN-hash + secret server,
   file Dynamic PIN walk-in lewat kanal aman, dan rate-limit percobaan PIN
   konfirmasi (saat ini PIN salah hanya ditolak, boleh dicoba lagi —
-  jendela 3/15 menit membatasinya).
+  jendela 3/60 menit membatasinya).
 * Login demo cepat (dan pendaftaran) belum memakai password — siapa pun
   yang memegang perangkat dapat mengklik akun demo atau memilih akun lain
   di form klaim. Produksi: password ter-hash (argon2/bcrypt) atau wallet
