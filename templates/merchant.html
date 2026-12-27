@@ -1,0 +1,302 @@
+{% extends "base.html" %}
+{% block title %}Ruang Kerja Toko — PODPAY{% endblock %}
+
+{% block content %}
+{% include "_header.html" %}
+
+<main class="max-w-5xl mx-auto px-4 py-5 space-y-5">
+  {% if error %}
+  <div class="bg-red-50 border border-red-200 text-red-800 rounded-xl px-4 py-3 text-sm" role="alert">{{ error }}</div>
+  {% endif %}
+  {% if success %}
+  <div class="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-4 py-3 text-sm" role="status">{{ success }}</div>
+  {% endif %}
+
+  <!-- Kuota staking toko -->
+  <section class="bg-white rounded-2xl shadow-sm p-5">
+    <div class="flex flex-wrap items-baseline gap-x-3">
+      <h2 class="font-bold text-lg">{{ merchant.nama_toko }}</h2>
+      {% if merchant_user %}<span class="text-xs font-semibold text-indigo-700">@{{ merchant_user.handle }} · {{ merchant_user.name }}</span>{% endif %}
+      <span class="text-xs text-slate-500">Staking &amp; kuota harian (UTC) — ter-reservasi sejak Tahap 1</span>
+    </div>
+    <div class="grid grid-cols-3 gap-3 mt-4 text-center">
+      <div class="bg-slate-50 rounded-xl py-3 px-1">
+        <p class="text-[11px] uppercase tracking-wide text-slate-500">Saldo Staking</p>
+        <p class="font-bold text-sm sm:text-base">Rp{{ merchant.saldo_staking_idr | idr }}</p>
+      </div>
+      <div class="bg-slate-50 rounded-xl py-3 px-1">
+        <p class="text-[11px] uppercase tracking-wide text-slate-500">Kuota Harian</p>
+        <p class="font-bold text-sm sm:text-base">Rp{{ merchant.kuota_harian_idr | idr }}</p>
+      </div>
+      <div class="bg-slate-50 rounded-xl py-3 px-1">
+        <p class="text-[11px] uppercase tracking-wide text-slate-500">Terpakai / Ter-reservasi</p>
+        <p class="font-bold text-sm sm:text-base">Rp{{ merchant.kuota_terpakai_idr | idr }}</p>
+      </div>
+    </div>
+    <div class="mt-4">
+      <div class="flex justify-between text-xs text-slate-500 mb-1">
+        <span>Sisa kuota hari ini</span>
+        <span class="font-semibold text-slate-700">Rp{{ merchant.sisa_kuota_harian_idr | idr }} ({{ merchant.persen_terpakai }}% terpakai)</span>
+      </div>
+      <div class="h-2.5 bg-slate-200 rounded-full overflow-hidden">
+        <div class="h-full {% if merchant.persen_terpakai >= 90 %}bg-red-500{% elif merchant.persen_terpakai >= 70 %}bg-amber-500{% else %}bg-emerald-500{% endif %} rounded-full" style="width: {{ merchant.persen_terpakai }}%"></div>
+      </div>
+    </div>
+  </section>
+
+  {% if merchant_balance %}
+  <section class="bg-white rounded-2xl shadow-sm p-5">
+    <div class="flex flex-wrap items-baseline gap-x-3 mb-3">
+      <h2 class="font-bold">Saldo Token Bagian Toko</h2>
+      <span class="text-xs text-slate-500">15% (delivery) / 25% (pick-up &amp; walk-in) dari setiap minting terkonfirmasi atas nama @{{ current_user.handle }}</span>
+    </div>
+    <div class="grid grid-cols-3 gap-3 text-center">
+      <div class="bg-indigo-50 rounded-xl py-3 px-1"><p class="text-[11px] uppercase text-slate-500">Ter-mint</p><p class="font-extrabold text-lg text-indigo-700">{{ merchant_balance.confirmed_total }} POD</p></div>
+      <div class="bg-slate-50 rounded-xl py-3 px-1"><p class="text-[11px] uppercase text-slate-500">Terkunci</p><p class="font-bold">{{ merchant_balance.locked }} POD</p></div>
+      <div class="bg-slate-50 rounded-xl py-3 px-1"><p class="text-[11px] uppercase text-slate-500">Handshake Berjalan</p><p class="font-bold">{{ merchant_balance.pending_total }} POD</p></div>
+    </div>
+  </section>
+  {% endif %}
+
+  <!-- Integrasi Delivery App eksternal -->
+  <section id="integrasi" class="bg-white rounded-2xl shadow-sm p-5 scroll-mt-24">
+    <div class="flex flex-wrap items-baseline gap-x-3 mb-1">
+      <h2 class="font-bold text-lg">Integrasi Delivery App</h2>
+      <span class="text-xs text-slate-500">Kasir hanya bisa bertransaksi dari platform yang diaktifkan di sini — tanpa perlu menginput menu.</span>
+    </div>
+    <div class="grid md:grid-cols-3 gap-3 mt-4">
+      {% for i in integrations %}
+      <form method="post" action="/merchant/integrations" class="border {% if i.is_active %}border-emerald-300 bg-emerald-50/60{% else %}border-slate-200 bg-slate-50{% endif %} rounded-2xl p-4">
+        <input type="hidden" name="platform" value="{{ i.platform }}" />
+        <div class="flex items-center justify-between gap-2">
+          <p class="font-extrabold {% if i.platform == 'SHOPEEFOOD' %}text-orange-600{% elif i.platform == 'GRABFOOD' %}text-emerald-700{% else %}text-emerald-600{% endif %}">{{ i.platform_name }}</p>
+          <span class="text-[10px] font-bold px-2 py-0.5 rounded-full {% if i.is_active %}bg-emerald-600 text-white{% else %}bg-slate-200 text-slate-600{% endif %}">{{ 'AKTIF' if i.is_active else 'NONAKTIF' }}</span>
+        </div>
+        <label class="flex items-center gap-2 text-sm font-medium mt-3">
+          <input type="checkbox" name="is_active" class="w-4 h-4 accent-emerald-600" {% if i.is_active %}checked{% endif %} />
+          Aktifkan {{ i.platform_name }}
+        </label>
+        <label class="block text-sm font-medium mt-3 mb-1" for="outlet-{{ i.platform }}">ID / Nama Outlet</label>
+        <input id="outlet-{{ i.platform }}" name="outlet_id_or_name" value="{{ i.outlet_id_or_name }}" placeholder="mis. {{ i.platform_name }}-OUT-001" autocomplete="off"
+               class="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+        {% if i.connected_at %}<p class="text-[11px] text-slate-400 mt-2">Terhubung sejak {{ i.connected_at }}</p>{% endif %}
+        <button type="submit" class="w-full mt-3 bg-slate-900 hover:bg-slate-700 text-white text-sm font-bold rounded-xl py-2.5">Simpan {{ i.platform_name }}</button>
+      </form>
+      {% endfor %}
+    </div>
+  </section>
+
+  <div class="grid md:grid-cols-5 gap-5 items-start">
+    <!-- Form 3 mode -->
+    <section class="md:col-span-2 bg-white rounded-2xl shadow-sm p-5">
+      <h2 class="font-bold text-lg mb-1">Transaksi Baru — Tahap 1 (Kasir)</h2>
+      <p class="text-xs text-slate-500 mb-4">PIN dari kasir membuat blok <strong>AWAITING_HANDSHAKE</strong>; minting menunggu konfirmasi Konsumen. Form aplikasi super ringkas — <strong>tanpa input menu</strong>: cukup Order ID, PIN Penjemputan, dan Total Harga Rp dari aplikasi.</p>
+      <form method="post" action="/orders" class="space-y-4" id="pod-form">
+        <input type="hidden" name="merchant_id" value="{{ merchant.id }}" />
+        <div>
+          <label for="tx_mode" class="block text-sm font-medium mb-1">Mode Transaksi</label>
+          <select id="tx_mode" name="tx_mode" required class="w-full border border-slate-300 rounded-xl px-3 py-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500">
+            <option value="DELIVERY_APP" {% if form.tx_mode == 'DELIVERY_APP' %}selected{% endif %}>DELIVERY_APP — Delivery aplikasi, 4-Way Split 50/30/15/5</option>
+            <option value="APP_SELF_PICKUP" {% if form.tx_mode == 'APP_SELF_PICKUP' %}selected{% endif %}>APP_SELF_PICKUP — Ambil sendiri, 3-Way Split 65/25/10</option>
+            <option value="DIRECT_WALKIN" {% if form.tx_mode == 'DIRECT_WALKIN' %}selected{% endif %}>DIRECT_WALKIN — Beli langsung di toko, 3-Way Split 65/25/10</option>
+          </select>
+        </div>
+        <div data-app-fields>
+          <span class="block text-sm font-medium mb-1">Platform Delivery (hanya yang aktif)</span>
+          {% if active_platforms %}
+          <div class="flex flex-wrap gap-2">
+            {% for p in active_platforms %}
+            <label class="inline-flex items-center gap-1.5 border border-slate-300 rounded-full px-3 py-2 text-sm font-semibold cursor-pointer hover:border-indigo-400 has-[:checked]:border-indigo-600 has-[:checked]:bg-indigo-50">
+              <input type="radio" name="platform" value="{{ p }}" class="accent-indigo-600" {% if (form.platform or active_platforms[0]) == p %}checked{% endif %} />
+              {{ p }}
+            </label>
+            {% endfor %}
+          </div>
+          {% else %}
+          <div class="text-sm bg-amber-50 border border-amber-200 text-amber-800 rounded-xl px-3 py-2.5">
+            Belum ada platform delivery yang diaktifkan untuk toko ini.
+            <a href="#integrasi" class="font-bold underline">Aktifkan GoFood / GrabFood / ShopeeFood di kartu Integrasi Delivery App →</a>
+          </div>
+          {% endif %}
+        </div>
+        <div data-app-fields>
+          <label for="order_id" class="block text-sm font-medium mb-1">Order ID</label>
+          <input id="order_id" name="order_id" value="{{ form.order_id or '' }}" placeholder="mis. GF-88213 / G-1029" autocomplete="off"
+                 class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <div data-app-fields>
+          <label for="pickup_pin" class="block text-sm font-medium mb-1">PIN Resmi Aplikasi (Tahap 1)</label>
+          <input id="pickup_pin" name="pickup_pin" value="{{ form.pickup_pin or '' }}" placeholder="PIN dari aplikasi (mis. 4821)" inputmode="text" autocomplete="off"
+                 class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <p id="walkin-note" class="hidden text-sm bg-indigo-50 border border-indigo-100 text-indigo-800 rounded-xl px-3 py-2.5">
+          Mode <strong>DIRECT_WALKIN</strong>: Order ID &amp; Dynamic Counter PIN 4-digit dibuat sistem, berlaku <strong>3 menit</strong>. Tunjukkan PIN dari layar hasil ke Konsumen.
+        </p>
+        <div id="walkin-fields" class="hidden">
+          <label for="order_note" class="block text-sm font-medium mb-1">Catatan Pesanan / Menu <span class="text-slate-400 font-normal">(opsional, khusus walk-in)</span></label>
+          <input id="order_note" name="order_note" value="{{ form.order_note or '' }}" maxlength="200" placeholder="mis. 2x Nasi Goreng, pedas sedang" autocomplete="off"
+                 class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <div>
+          <label for="amount_idr" class="block text-sm font-medium mb-1">Nominal (Rp) — minimum Rp10.000</label>
+          <input id="amount_idr" name="amount_idr" required type="number" min="10000" step="1" value="{{ form.amount_idr or '' }}" placeholder="50000" inputmode="numeric"
+                 class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          <p class="text-[11px] text-slate-400 mt-1">Mint dasar 1 POD per Rp1.000 (0 pre-mine, halving otomatis tiap 100 blok).</p>
+        </div>
+        <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl py-3 transition">Buat Blok &amp; QR Handshake</button>
+      </form>
+    </section>
+
+    <!-- Hasil handshake -->
+    <section class="md:col-span-3 space-y-5">
+      {% if result %}
+      <div id="hasil-pod" class="bg-white rounded-2xl shadow-sm border-2 border-indigo-200 p-5">
+        <div class="flex flex-wrap items-center gap-2 mb-3">
+          <h2 class="font-bold text-lg text-indigo-900">Blok #{{ result.order.block_number }} Dibuat — Tahap 1</h2>
+          <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">{{ result.order.handshake_status }}</span>
+          <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">{{ result.order.tx_mode }}</span>
+        </div>
+        <dl class="text-xs space-y-1.5 text-slate-600 mb-4">
+          <div class="flex gap-2"><dt class="w-24 shrink-0 font-semibold">Order</dt><dd>{{ result.order.platform }} · {{ result.order.order_id }} · Rp{{ result.order.amount_idr | idr }}</dd></div>
+          {% if result.order.order_note %}<div class="flex gap-2"><dt class="w-24 shrink-0 font-semibold">Catatan</dt><dd>{{ result.order.order_note }}</dd></div>{% endif %}
+          <div class="flex gap-2"><dt class="w-24 shrink-0 font-semibold">Unified Hash</dt><dd class="break-all font-mono" title="{{ result.order.pod_hash }}">{{ result.order.pod_hash[:32] }}…</dd></div>
+          <div class="flex gap-2"><dt class="w-24 shrink-0 font-semibold">Prev Hash</dt><dd class="break-all font-mono" title="{{ result.order.prev_hash }}">{{ result.order.prev_hash[:32] }}…</dd></div>
+          <div class="flex gap-2"><dt class="w-24 shrink-0 font-semibold">Tahap 2</dt><dd>Konsumen membuka QR (sesi Konsumennya dikenali otomatis) &amp; memasukkan PIN konfirmasi → CONFIRMED_MINTED + catatan Solana Devnet. Batas: {{ result.order.expires_at }}</dd></div>
+        </dl>
+
+        {% if result.order.tx_mode == 'DIRECT_WALKIN' %}
+        <div class="bg-indigo-50 border border-indigo-200 rounded-2xl p-5 text-center mb-4">
+          <p class="text-xs uppercase tracking-widest text-indigo-600 font-bold">Dynamic Counter PIN — Direct Walk-In</p>
+          <p id="dynamic-pin" class="text-5xl font-extrabold tracking-[0.3em] text-indigo-800 my-2">{{ result.order.pickup_pin }}</p>
+          <p class="text-sm text-indigo-700">Berlaku <span id="pin-countdown" class="font-bold" data-expires-at="{{ result.order.expires_at }}">3:00</span> — berikan PIN ini ke Konsumen untuk konfirmasi.</p>
+        </div>
+        {% endif %}
+
+        <div class="bg-slate-50 rounded-xl p-4 mb-4">
+          <p class="font-bold text-sm mb-2">Rincian Dynamic Mint Split ({{ result.order.tx_mode }})</p>
+          <ul class="text-sm space-y-1">
+            {% for role, amt in result.split.items() %}
+            <li class="flex justify-between"><span class="capitalize">{{ role }}</span><span class="font-semibold">{{ amt }} POD</span></li>
+            {% endfor %}
+          </ul>
+          <p class="text-[11px] text-slate-400 mt-2">Token ter-mint &amp; TERKUNCI saat handshake selesai; Solana dicatat pada Tahap 2.</p>
+        </div>
+
+        <div class="grid {% if result.courier_claim %}sm:grid-cols-2{% else %}sm:grid-cols-1{% endif %} gap-4">
+          <div class="border border-slate-200 rounded-2xl p-4 text-center">
+            <p class="font-bold">QR Konsumen (Konfirmasi)</p>
+            <p class="text-2xl font-extrabold text-indigo-700 my-1">{{ result.customer_claim.token_amount }} <span class="text-sm">POD</span></p>
+            <div id="qr-customer" data-url="{{ result.customer_claim_url }}" class="flex justify-center min-h-[176px]"></div>
+            <p class="font-mono font-bold mt-2">{{ result.customer_claim.claim_code }}</p>
+            <p class="text-[11px] break-all text-slate-500">{{ result.customer_claim_url }}</p>
+          </div>
+          {% if result.courier_claim %}
+          <div class="border border-slate-200 rounded-2xl p-4 text-center">
+            <p class="font-bold">QR Kurir</p>
+            <p class="text-2xl font-extrabold text-emerald-700 my-1">{{ result.courier_claim.token_amount }} <span class="text-sm">POD</span></p>
+            <div id="qr-courier" data-url="{{ result.courier_claim_url }}" class="flex justify-center min-h-[176px]"></div>
+            <p class="font-mono font-bold mt-2">{{ result.courier_claim.claim_code }}</p>
+            <p class="text-[11px] break-all text-slate-500">{{ result.courier_claim_url }}</p>
+          </div>
+          {% endif %}
+        </div>
+        <p class="text-xs text-slate-500 mt-4">Tanpa tombol edit/cancel/hapus: blok hanya berubah lewat handshake Tahap 2 atau kedaluwarsa otomatis.</p>
+      </div>
+      {% else %}
+      <div class="bg-white rounded-2xl shadow-sm p-5 text-sm text-slate-500">
+        <h2 class="font-bold text-slate-700 mb-1">Hasil Handshake &amp; QR Code</h2>
+        <p>Setelah Tahap 1 kasir, QR Konsumen (dan Kurir untuk DELIVERY_APP) tampil di sini. Penerima membuka QR, memilih akun, lalu memasukkan PIN sebagai konfirmasi Tahap 2.</p>
+      </div>
+      {% endif %}
+
+      <section class="bg-white rounded-2xl shadow-sm p-5">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="font-bold">Riwayat Order Hari Ini ({{ today_orders | length }})</h2>
+          <a href="/explorer" class="text-xs font-semibold text-indigo-700">Buka PODPAY Scan →</a>
+        </div>
+        {% if today_orders %}
+        <ul class="divide-y divide-slate-100">
+          {% for o in today_orders %}
+          <li class="py-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-800 text-white">#{{ o.block_number }}</span>
+              <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">{{ o.tx_mode }}</span>
+              <span class="text-[11px] font-bold px-2 py-0.5 rounded-full {% if o.handshake_status == 'CONFIRMED_MINTED' %}bg-emerald-100 text-emerald-800{% elif o.handshake_status == 'EXPIRED' %}bg-red-100 text-red-700{% else %}bg-amber-100 text-amber-800{% endif %}">{{ o.handshake_status }}</span>
+              <span class="font-semibold text-sm">{{ o.order_id }}</span>
+              <span class="text-sm text-slate-600">Rp{{ o.amount_idr | idr }}</span>
+              <span class="ml-auto text-[11px] text-slate-400">{{ o.created_at }}</span>
+            </div>
+            <p class="font-mono text-[11px] text-slate-400 break-all mt-1" title="{{ o.pod_hash }}">{{ o.pod_hash[:20] }}…</p>
+            {% if o.order_note %}<p class="text-[11px] text-slate-500 mt-0.5">Catatan: {{ o.order_note }}</p>{% endif %}
+            <div class="flex flex-wrap gap-2 mt-1.5">
+              {% for c in o.claims if c.claim_code %}
+              <a href="/claim/{{ c.claim_code }}" class="text-[11px] font-semibold px-2 py-1 rounded-lg {% if c.role == 'customer' %}bg-indigo-50 text-indigo-700{% else %}bg-emerald-50 text-emerald-700{% endif %}">
+                QR {% if c.role == 'customer' %}Konsumen{% else %}Kurir{% endif %} · {{ c.claim_code }} · {{ c.token_amount }} POD · {{ c.status | upper }}
+              </a>
+              {% endfor %}
+            </div>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="text-sm text-slate-400">Belum ada order hari ini.</p>
+        {% endif %}
+      </section>
+    </section>
+  </div>
+</main>
+<footer class="text-center text-[11px] text-slate-400 pb-6">PODPAY · Don't trust promises, verify every delivery · QR dibuat di browser (CDN)</footer>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+(function () {
+  var targets = [
+    { id: "qr-customer" },
+    { id: "qr-courier" }
+  ];
+  targets.forEach(function (t) {
+    var el = document.getElementById(t.id);
+    if (!el) return;
+    var url = el.getAttribute("data-url") || "";
+    try {
+      new QRCode(el, { text: url, width: 176, height: 176, correctLevel: QRCode.CorrectLevel.M });
+    } catch (e) {
+      el.innerHTML = '<p class="text-xs text-slate-500 self-center">Buka tautan di bawah kartu ini untuk klaim.</p>';
+    }
+  });
+
+  // Toggle field aplikasi vs walk-in sesuai mode terpilih.
+  var modeSel = document.getElementById("tx_mode");
+  var appFields = document.querySelectorAll("[data-app-fields]");
+  var walkinNote = document.getElementById("walkin-note");
+  var walkinFields = document.getElementById("walkin-fields");
+  function syncMode() {
+    var walkin = modeSel && modeSel.value === "DIRECT_WALKIN";
+    if (walkinFields) walkinFields.classList.toggle("hidden", !walkin);
+    appFields.forEach(function (el) {
+      el.classList.toggle("hidden", walkin);
+      el.querySelectorAll("input,select").forEach(function (f) {
+        if (walkin) { f.removeAttribute("required"); } else { f.setAttribute("required", ""); }
+      });
+    });
+    if (walkinNote) walkinNote.classList.toggle("hidden", !walkin);
+  }
+  if (modeSel) { modeSel.addEventListener("change", syncMode); syncMode(); }
+
+  // Countdown Dynamic PIN walk-in (3 menit) dari expires_at server (UTC ISO).
+  var cd = document.getElementById("pin-countdown");
+  if (cd && cd.getAttribute("data-expires-at")) {
+    var target = new Date(cd.getAttribute("data-expires-at")).getTime();
+    function tick() {
+      var diff = Math.max(0, target - Date.now());
+      var m = Math.floor(diff / 60000), s = Math.floor((diff % 60000) / 1000);
+      cd.textContent = m + ":" + (s < 10 ? "0" : "") + s;
+      if (diff <= 0) { cd.textContent = "EXPIRED"; }
+    }
+    tick(); setInterval(tick, 1000);
+  }
+})();
+</script>
+{% endblock %}

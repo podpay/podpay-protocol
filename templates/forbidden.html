@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Akses Ditolak — PODPAY{% endblock %}
+
+{% block content %}
+{% include "_header.html" %}
+<main class="max-w-md mx-auto px-4 py-10">
+  <div class="bg-white rounded-3xl shadow-sm p-8 text-center">
+    <p class="text-5xl font-extrabold text-red-300 mb-2">403</p>
+    <h1 class="font-bold text-lg">Ruang kerja khusus {{ required_role | capitalize }}</h1>
+    <p class="text-sm text-slate-500 mt-2">
+      Anda masuk sebagai <strong>@{{ current_user.handle }}</strong> ({{ current_user.role }}).
+      Ruang kerja ini hanya untuk akun ber-role <strong>{{ required_role }}</strong>.
+    </p>
+    <div class="mt-6 flex flex-col gap-2">
+      <a href="{{ '/' + current_user.role }}" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl py-3">Ke Ruang Kerja Saya</a>
+      <form method="post" action="/logout">
+        <button type="submit" class="w-full bg-red-50 hover:bg-red-100 text-red-700 font-semibold rounded-xl py-3">Keluar / Ganti Peran</button>
+      </form>
+      <a href="/" class="text-sm font-semibold text-indigo-700 py-1">Kembali ke Halaman Depan</a>
+    </div>
+  </div>
+</main>
+{% endblock %}

@@ -1,0 +1,1551 @@
+"""Core engine PODPAY (Proof-of-Delivery Value System).
+
+Aturan inti yang ditegakkan modul ini (lihat BLUEPRINT.md):
+
+1. **3 Mode Transaksi**
+   - ``DELIVERY_APP``   : GoFood/GrabFood/ShopeeFood Delivery — kasir input
+     Order ID + PIN aplikasi, ada kurir → **4-Way Split** 50/30/15/5.
+   - ``APP_SELF_PICKUP``: aplikasi tanpa kurir → **3-Way Split** 65/25/10.
+   - ``DIRECT_WALKIN``  : beli langsung di toko (`PODPAY_WALKIN`) — sistem
+     menerbitkan Dynamic Counter PIN 4-digit berlaku 3 menit → **3-Way Split**.
+2. **Minimal transaksi valid Rp10.000** — di bawah itu ditolak, tidak tercatat.
+3. **Mint-on-PoD + Halving**: total mint dasar 1 POD per Rp1.000, nol
+   pre-mine, dan berkurang separuh tiap ``HALVING_INTERVAL`` blok.
+   Split dibulatkan ke bawah per penerima, sisa pembulatan ke Konsumen
+   (jumlah split selalu sama dengan total mint).
+4. **Unified Chained Hash**: ``pod_hash = SHA256(prev_hash|tx_mode|platform|
+   order_id|pin|amount|merchant_id|created_at)`` — setiap blok menunjuk hash
+   blok sebelumnya (genesis: 64 nol). Blok lama Fase 1 (`hash_version=1`)
+   diverifikasi dengan formula lamanya. Tidak ada edit/cancel/hapus.
+5. **2-Step Cryptographic Handshake**:
+   - Tahap 1 (kasir): PIN aplikasi / Dynamic PIN walk-in →
+     status ``AWAITING_HANDSHAKE``, kuota staking toko ter-reservasi.
+   - Tahap 2 (Konsumen di `/claim/{code}`): pilih akun + masukkan PIN
+     konfirmasi → ``CONFIRMED_MINTED`` + bukti dicatat ke Solana Devnet.
+   - Tanpa konfirmasi sampai ``expires_at`` → ``EXPIRED`` (orphaned),
+     reservasi kuota dilepas, token tidak pernah ter-mint.
+6. **Dual Milestone Unlock**: token lahir ``locked``. Konsumen terbuka bila
+   (≥5x transaksi **dan** akumulasi belanja ≥ Rp100.000) **atau** 30 hari;
+   Kurir bila ≥10x pengantaran **atau** 30 hari.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from .database import (
+    DEFAULT_MERCHANT,
+    GENESIS_PREV_HASH,
+    connect,
+    init_db,
+    today_utc,
+    utcnow_iso,
+)
+from .solana_client import simulated_signature
+
+# ---------------------------------------------------------------------------
+# Konstanta domain
+# ---------------------------------------------------------------------------
+PLATFORMS = ("GoFood", "GrabFood", "ShopeeFood")
+PLATFORM_WALKIN = "PODPAY_WALKIN"
+PLATFORM_ALIASES = {p.lower().replace(" ", ""): p for p in PLATFORMS}
+PLATFORM_ALIASES[PLATFORM_WALKIN.lower()] = PLATFORM_WALKIN
+
+TX_DELIVERY = "DELIVERY_APP"
+TX_PICKUP = "APP_SELF_PICKUP"
+TX_WALKIN = "DIRECT_WALKIN"
+TX_MODES = (TX_DELIVERY, TX_PICKUP, TX_WALKIN)
+TX_MODE_ALIASES = {
+    "delivery": TX_DELIVERY, "deliveryapp": TX_DELIVERY, "appdelivery": TX_DELIVERY,
+    "pickup": TX_PICKUP, "selfpickup": TX_PICKUP, "appselfpickup": TX_PICKUP,
+    "ambilsendiri": TX_PICKUP, "walkin": TX_WALKIN, "directwalkin": TX_WALKIN,
+    "podpaywalkin": TX_WALKIN,
+}
+# Rasio split per mode (customer, courier, merchant, protocol).
+SPLIT_RATIOS = {
+    TX_DELIVERY: (("customer", 50), ("courier", 30), ("merchant", 15), ("protocol", 5)),
+    TX_PICKUP: (("customer", 65), ("merchant", 25), ("protocol", 10)),
+    TX_WALKIN: (("customer", 65), ("merchant", 25), ("protocol", 10)),
+}
+
+ROLE_CUSTOMER = "customer"
+ROLE_COURIER = "courier"
+ROLE_MERCHANT = "merchant"
+ROLE_PROTOCOL = "protocol"
+CLAIM_ROLES = (ROLE_CUSTOMER, ROLE_COURIER, ROLE_MERCHANT, ROLE_PROTOCOL)
+
+USER_ROLES = ("merchant", "courier", "customer")
+
+# Integrasi Delivery App eksternal per merchant (kode DB -> nama platform PODPAY).
+INTEGRATION_PLATFORMS = ("GOFOOD", "GRABFOOD", "SHOPEEFOOD")
+INTEGRATION_PLATFORM_NAMES = {
+    "GOFOOD": "GoFood",
+    "GRABFOOD": "GrabFood",
+    "SHOPEEFOOD": "ShopeeFood",
+}
+PLATFORM_TO_INTEGRATION = {v: k for k, v in INTEGRATION_PLATFORM_NAMES.items()}
+
+MIN_AMOUNT_IDR = 10_000
+IDR_PER_POD = 1_000
+HALVING_INTERVAL = 100  # blok; tiap interval total mint dasar separuhnya
+
+WALKIN_TTL_SECONDS = 180        # Dynamic Counter PIN berlaku 3 menit
+APP_HANDSHAKE_TTL_SECONDS = 900  # konfirmasi aplikasi: 15 menit
+
+STATUS_AWAITING = "AWAITING_HANDSHAKE"
+STATUS_CONFIRMED = "CONFIRMED_MINTED"
+STATUS_EXPIRED = "EXPIRED"
+HANDSHAKE_STATUSES = (STATUS_AWAITING, STATUS_CONFIRMED, STATUS_EXPIRED)
+
+UNLOCK_TX_THRESHOLD = {ROLE_CUSTOMER: 5, ROLE_COURIER: 10}
+UNLOCK_SPEND_THRESHOLD_IDR = 100_000  # khusus Konsumen (Dual Milestone)
+UNLOCK_DAYS = 30
+
+UNLOCK_REQUIREMENT_TEXT = {
+    ROLE_CUSTOMER: "Dual Milestone: 5x transaksi DAN total belanja >= Rp100.000 ATAU 30 hari sejak PoD diterbitkan",
+    ROLE_COURIER: "10x pengantaran ATAU 30 hari sejak PoD diterbitkan",
+    ROLE_MERCHANT: "Token operasional toko — terkunci mengikuti kebijakan protokol",
+    ROLE_PROTOCOL: "Token protokol — terkunci mengikuti kebijakan protokol",
+}
+
+
+# ---------------------------------------------------------------------------
+# Error domain
+# ---------------------------------------------------------------------------
+class PodError(Exception):
+    """Basis semua error PODPAY."""
+
+
+class ValidationError(PodError, ValueError):
+    pass
+
+
+class DuplicatePoDError(PodError):
+    """Kombinasi platform+order_id+PIN (atau pod_hash) sudah pernah dibuat."""
+
+
+class QuotaExceededError(PodError):
+    """Sisa kuota staking harian merchant tidak mencukupi nominal order."""
+
+
+class MerchantNotFoundError(PodError):
+    pass
+
+
+class UserNotFoundError(PodError):
+    pass
+
+
+class UsernameTakenError(ValidationError):
+    """Username/No.HP pada pendaftaran sudah dipakai akun lain."""
+
+
+class PlatformNotActiveError(ValidationError):
+    """Transaksi aplikasi dari platform yang belum diaktifkan merchant ini."""
+
+
+class ClaimNotFoundError(PodError):
+    pass
+
+
+class AlreadyClaimedError(PodError):
+    pass
+
+
+class HandshakeExpiredError(PodError):
+    """Handshake melewati expires_at — blok EXPIRED/orphaned, token tak ter-mint."""
+
+
+# ---------------------------------------------------------------------------
+# Normalisasi & fungsi murni
+# ---------------------------------------------------------------------------
+def normalize_platform(raw: str) -> str:
+    if raw is None:
+        raise ValidationError("Platform wajib diisi (GoFood/GrabFood/ShopeeFood).")
+    key = re.sub(r"[^a-z0-9]", "", str(raw).strip().lower())
+    try:
+        return PLATFORM_ALIASES[key]
+    except KeyError:
+        raise ValidationError(
+            f"Platform '{raw}' tidak dikenal. Pilihan: {', '.join(PLATFORMS)}."
+        ) from None
+
+
+def normalize_tx_mode(raw: str | None) -> str:
+    if raw is None or str(raw).strip() == "":
+        return TX_DELIVERY  # default kompatibel: mode delivery aplikasi
+    key = re.sub(r"[^a-z0-9]", "", str(raw).strip().lower())
+    try:
+        return TX_MODE_ALIASES[key]
+    except KeyError:
+        raise ValidationError(
+            f"Mode transaksi '{raw}' tidak dikenal. Pilihan: {', '.join(TX_MODES)}."
+        ) from None
+
+
+def clean_order_id(raw: str) -> str:
+    value = str(raw or "").strip()
+    if not value:
+        raise ValidationError("Order ID wajib diisi.")
+    if len(value) > 64:
+        raise ValidationError("Order ID terlalu panjang (maks. 64 karakter).")
+    return value
+
+
+def clean_pickup_pin(raw: str) -> str:
+    value = str(raw or "").strip()
+    if not (4 <= len(value) <= 12):
+        raise ValidationError("PIN pickup harus 4-12 karakter.")
+    if not re.fullmatch(r"[A-Za-z0-9]+", value):
+        raise ValidationError("PIN pickup hanya boleh huruf/angka.")
+    return value
+
+
+def parse_amount_idr(raw) -> int:
+    if isinstance(raw, bool):
+        raise ValidationError("Nominal Rp harus bilangan bulat positif.")
+    try:
+        amount = int(raw)
+    except (TypeError, ValueError):
+        raise ValidationError("Nominal Rp harus bilangan bulat (contoh: 50000).") from None
+    if amount <= 0:
+        raise ValidationError("Nominal Rp harus lebih besar dari 0.")
+    return amount
+
+
+def clean_amount_idr(raw) -> int:
+    """Nominal untuk transaksi baru: wajib >= Rp10.000."""
+    amount = parse_amount_idr(raw)
+    if amount < MIN_AMOUNT_IDR:
+        raise ValidationError(
+            f"Nominal Rp{amount:,} di bawah minimum transaksi valid Rp10.000 "
+            f"(minimum {MIN_AMOUNT_IDR})."
+        )
+    return amount
+
+
+def compute_pod_hash(platform: str, order_id: str, pickup_pin: str) -> str:
+    """Formula hash Fase 1 (hash_version=1, hanya untuk verifikasi blok lama)."""
+    canonical = f"{normalize_platform(platform)}|{clean_order_id(order_id)}|{clean_pickup_pin(pickup_pin)}"
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def compute_unified_hash(
+    *, prev_hash: str, tx_mode: str, platform: str, order_id: str,
+    pickup_pin: str, amount_idr: int, merchant_id: int, created_at: str,
+) -> str:
+    """Unified Chained SHA-256 (hash_version=2)."""
+    canonical = (
+        f"{prev_hash}|{normalize_tx_mode(tx_mode)}|{platform}|{order_id}|"
+        f"{pickup_pin}|{int(amount_idr)}|{int(merchant_id)}|{created_at}"
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def mint_total(amount_idr: int, block_number: int = 1) -> int:
+    """Total POD ter-mint untuk satu transaksi (dasar 1 POD/Rp1.000 + halving).
+
+    Halving otomatis: tiap ``HALVING_INTERVAL`` blok, total dasar separuhnya
+    (dibulatkan ke bawah, minimum 1 POD selama transaksi valid).
+    """
+    amount = parse_amount_idr(amount_idr)
+    base = amount // IDR_PER_POD
+    if base <= 0:
+        return 0
+    halvings = max(0, (int(block_number) - 1) // HALVING_INTERVAL)
+    return max(1, base // (2 ** halvings))
+
+
+def compute_split(amount_idr: int, tx_mode: str = TX_DELIVERY, block_number: int = 1) -> dict[str, int]:
+    """Pembagian Dynamic Mint Split. Selalu berjumlah = mint_total().
+
+    Peran dengan hasil 0 (pembulatan bawah, mis. protokol 5% dari total 10)
+    tetap muncul di dict dengan nilai 0 dan tidak dibuatkan baris claim.
+    """
+    mode = normalize_tx_mode(tx_mode)
+    total = mint_total(amount_idr, block_number)
+    split: dict[str, int] = {}
+    allocated = 0
+    for role, pct in SPLIT_RATIOS[mode]:
+        share = (total * pct) // 100
+        split[role] = share
+        allocated += share
+    split[ROLE_CUSTOMER] += total - allocated  # sisa rounding ke Konsumen
+    return split
+
+
+def reward_amounts(amount_idr: int, tx_mode: str = TX_DELIVERY, block_number: int = 1) -> tuple[int, int]:
+    """Kompatibilitas lama: (token Pembeli, token Kurir) dari split."""
+    split = compute_split(amount_idr, tx_mode, block_number)
+    return split.get(ROLE_CUSTOMER, 0), split.get(ROLE_COURIER, 0)
+
+
+def unlock_requirement_text(role: str) -> str:
+    return UNLOCK_REQUIREMENT_TEXT[role]
+
+
+def is_unlock_eligible(
+    role: str, *, tx_count: int = 0, total_spend_idr: int = 0, days_since_issue: int = 0,
+) -> bool:
+    """Dual Milestone Unlock (fungsi murni)."""
+    if role == ROLE_CUSTOMER:
+        milestone = (
+            tx_count >= UNLOCK_TX_THRESHOLD[ROLE_CUSTOMER]
+            and total_spend_idr >= UNLOCK_SPEND_THRESHOLD_IDR
+        )
+        return milestone or days_since_issue >= UNLOCK_DAYS
+    if role == ROLE_COURIER:
+        return tx_count >= UNLOCK_TX_THRESHOLD[ROLE_COURIER] or days_since_issue >= UNLOCK_DAYS
+    if role in (ROLE_MERCHANT, ROLE_PROTOCOL):
+        return False  # token operasional/protokol: kebijakan terpisah
+    raise ValidationError(f"Role tidak dikenal: {role!r}")
+
+
+def evaluate_unlock(
+    role: str, tx_count: int = 0, days_since_issue: int = 0, total_spend_idr: int = 0,
+) -> bool:
+    """Alias kompatibel untuk is_unlock_eligible."""
+    return is_unlock_eligible(
+        role, tx_count=tx_count, total_spend_idr=total_spend_idr,
+        days_since_issue=days_since_issue,
+    )
+
+
+def _parse_iso(value: str) -> datetime:
+    dt = datetime.fromisoformat(value)
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _now(now: datetime | None) -> datetime:
+    dt = now or datetime.now(timezone.utc)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.replace(microsecond=0)
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def evaluate_unlock_for_claim(claim: dict, user: dict | None = None, now: datetime | None = None) -> bool:
+    days = (_now(now) - _parse_iso(claim["created_at"])).days
+    return is_unlock_eligible(
+        claim["role"],
+        tx_count=(user or {}).get("tx_count", 0),
+        total_spend_idr=(user or {}).get("total_spend_idr", 0),
+        days_since_issue=max(0, days),
+    )
+
+
+def unlock_progress(user: dict, role: str, claim_created_at: str, now: datetime | None = None) -> dict:
+    """Data bar progres Dual Milestone untuk satu user+claim."""
+    tx_count = int(user.get("tx_count", 0))
+    spend = int(user.get("total_spend_idr", 0))
+    tx_target = UNLOCK_TX_THRESHOLD.get(role, 0)
+    spend_target = UNLOCK_SPEND_THRESHOLD_IDR if role == ROLE_CUSTOMER else 0
+    days = max(0, (_now(now) - _parse_iso(claim_created_at)).days)
+    eligible = is_unlock_eligible(
+        role, tx_count=tx_count, total_spend_idr=spend, days_since_issue=days
+    )
+    def pct(value: int, target: int) -> float:
+        return 100.0 if target <= 0 else min(100.0, round(100.0 * value / target, 1))
+    return {
+        "role": role,
+        "tx_count": tx_count, "tx_target": tx_target, "tx_percent": pct(tx_count, tx_target),
+        "total_spend_idr": spend, "spend_target": spend_target,
+        "spend_percent": pct(spend, spend_target),
+        "days_since_issue": days, "days_target": UNLOCK_DAYS,
+        "days_percent": pct(days, UNLOCK_DAYS),
+        "eligible": eligible,
+    }
+
+
+def generate_claim_code(role: str) -> str:
+    prefix = "POD-CUST-" if role == ROLE_CUSTOMER else "POD-COUR-"
+    return prefix + secrets.token_hex(5).upper()
+
+
+def generate_dynamic_pin() -> str:
+    """Dynamic Counter PIN 4-digit acak (00xx–99xx, selalu 4 karakter)."""
+    return f"{secrets.randbelow(10_000):04d}"
+
+
+def generate_walkin_order_id(now: datetime | None = None) -> str:
+    stamp = _now(now).strftime("%Y%m%d")
+    return f"WALKIN-{stamp}-{secrets.token_hex(3).upper()}"
+
+
+# ---------------------------------------------------------------------------
+# Helper DB
+# ---------------------------------------------------------------------------
+def _merchant_dict(row: sqlite3.Row) -> dict:
+    data = dict(row)
+    data["sisa_kuota_harian_idr"] = data["kuota_harian_idr"] - data["kuota_terpakai_idr"]
+    data["persen_terpakai"] = (
+        round(100.0 * data["kuota_terpakai_idr"] / data["kuota_harian_idr"], 2)
+        if data["kuota_harian_idr"] > 0 else 0.0
+    )
+    return data
+
+
+def _ensure_daily_quota(conn: sqlite3.Connection, merchant_id: int) -> dict:
+    row = conn.execute("SELECT * FROM merchants WHERE id = ?", (merchant_id,)).fetchone()
+    if row is None:
+        raise MerchantNotFoundError(f"Merchant id={merchant_id} tidak ditemukan.")
+    today = today_utc()
+    if row["kuota_date"] != today:
+        conn.execute(
+            "UPDATE merchants SET kuota_terpakai_idr = 0, kuota_date = ? WHERE id = ?",
+            (today, merchant_id),
+        )
+        row = conn.execute("SELECT * FROM merchants WHERE id = ?", (merchant_id,)).fetchone()
+    return _merchant_dict(row)
+
+
+def _expire_order_row(conn: sqlite3.Connection, order: sqlite3.Row, now_dt: datetime) -> bool:
+    """Transisi satu order AWAITING → EXPIRED + lepas reservasi kuota. Idempoten."""
+    if order["handshake_status"] != STATUS_AWAITING:
+        return False
+    if not order["expires_at"] or _parse_iso(order["expires_at"]) > now_dt:
+        return False
+    conn.execute(
+        "UPDATE pod_orders SET handshake_status = 'EXPIRED' WHERE id = ?",
+        (order["id"],),
+    )
+    # Reservasi kuota hanya dilepas bila masih dalam periode kuota yang sama;
+    # bila hari sudah berganti, kuota terpakai sudah ter-reset sendiri.
+    conn.execute(
+        """
+        UPDATE merchants
+        SET kuota_terpakai_idr = MAX(0, kuota_terpakai_idr - ?)
+        WHERE id = ? AND kuota_date = ?
+        """,
+        (order["amount_idr"], order["merchant_id"], today_utc()),
+    )
+    return True
+
+
+def _sweep_expired(conn: sqlite3.Connection, now_dt: datetime) -> list[int]:
+    rows = conn.execute(
+        "SELECT * FROM pod_orders WHERE handshake_status = 'AWAITING_HANDSHAKE' "
+        "AND expires_at IS NOT NULL AND expires_at <= ?",
+        (_iso(now_dt),),
+    ).fetchall()
+    expired = []
+    for row in rows:
+        if _expire_order_row(conn, row, now_dt):
+            expired.append(row["id"])
+    return expired
+
+
+def expire_stale_orders(db_path: str | Path, now: datetime | None = None) -> list[int]:
+    """Sapu semua handshake kedaluwarsa. Mengembalikan id yang baru EXPIRED."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        return _sweep_expired(conn, _now(now))
+    finally:
+        conn.close()
+
+
+def _refresh_unlocks(conn: sqlite3.Connection, user_id: int, now_dt: datetime) -> None:
+    """Buka (persist) claim LOCKED milik user yang kini memenuhi milestone."""
+    user_row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    if user_row is None:
+        return
+    user = dict(user_row)
+    rows = conn.execute(
+        "SELECT * FROM claims WHERE user_id = ? AND status = 'locked'", (user_id,)
+    ).fetchall()
+    for claim in rows:
+        claim_dict = dict(claim)
+        if evaluate_unlock_for_claim(claim_dict, user, now_dt):
+            conn.execute("UPDATE claims SET status = 'unlocked' WHERE id = ?", (claim_dict["id"],))
+
+
+def get_merchant(db_path: str | Path, merchant_id: int = 1) -> dict:
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        _sweep_expired(conn, _now(None))
+        return _ensure_daily_quota(conn, merchant_id)
+    finally:
+        conn.close()
+
+
+def _user_dict(row: sqlite3.Row) -> dict:
+    return dict(row)
+
+
+def list_users(db_path: str | Path, role: str | None = None) -> list[dict]:
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        if role:
+            rows = conn.execute(
+                "SELECT * FROM users WHERE role = ? ORDER BY id", (role,)
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM users ORDER BY id").fetchall()
+        return [_user_dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def get_user(db_path: str | Path, user_id: int) -> dict:
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+        if row is None:
+            raise UserNotFoundError(f"User id={user_id} tidak ditemukan.")
+        return _user_dict(row)
+    finally:
+        conn.close()
+
+
+def get_user_by_handle(db_path: str | Path, handle: str) -> dict:
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT * FROM users WHERE handle = ?", (normalize_handle(handle),)
+        ).fetchone()
+        if row is None:
+            raise UserNotFoundError(f"Akun @{handle} tidak ditemukan.")
+        return _user_dict(row)
+    finally:
+        conn.close()
+
+
+def normalize_handle(raw: str) -> str:
+    """Username/No.HP pendaftaran -> handle unik lowercase.
+
+    * Nomor HP (didominasi digit, >=9 digit) -> digit saja (mis. 081234567890).
+    * Selain itu username dibersihkan ke [a-z0-9_.-], 3–30 karakter,
+      selalu diawali huruf/angka.
+    """
+    value = str(raw or "").strip()
+    if value.startswith("@"):
+        value = value[1:].strip()
+    if not value:
+        raise ValidationError("Username/No. HP wajib diisi.")
+    digits = re.sub(r"[^0-9]", "", value)
+    phone_like = bool(re.fullmatch(r"\+?[0-9][0-9\s\-()]*", value)) and len(digits) >= 9
+    if phone_like:
+        return digits
+    handle = re.sub(r"[^a-z0-9_.\-]", "_", value.lower())
+    handle = re.sub(r"_+", "_", handle).strip("._-")
+    if not (3 <= len(handle) <= 30):
+        raise ValidationError("Username harus 3-30 karakter (tanpa spasi).")
+    if handle[0].isdigit():
+        handle = "u_" + handle
+    return handle
+
+
+def normalize_user_role(raw: str | None) -> str:
+    key = re.sub(r"[^a-z]", "", str(raw or "").strip().lower())
+    aliases = {
+        "merchant": ROLE_MERCHANT, "toko": ROLE_MERCHANT,
+        "courier": ROLE_COURIER, "kurir": ROLE_COURIER,
+        "customer": ROLE_CUSTOMER, "konsumen": ROLE_CUSTOMER,
+    }
+    try:
+        return aliases[key]
+    except KeyError:
+        raise ValidationError(
+            f"Peran '{raw}' tidak dikenal. Pilihan: Merchant/Courier/Customer."
+        ) from None
+
+
+# Katalog penukaran voucher/menu gratis (tampil di Ruang Kerja Konsumen).
+# MVP bersifat katalog informasi: syaratnya saldo POD *unlocked* pengguna.
+VOUCHER_CATALOG = [
+    {"code": "ES-TEH-GRATIS", "name": "Es Teh Gratis", "cost_pod": 10,
+     "description": "1 gelas es teh di merchant PODPAY mana pun."},
+    {"code": "DISKON-10K", "name": "Diskon Rp10.000", "cost_pod": 25,
+     "description": "Potongan Rp10.000 untuk pembelian berikutnya."},
+    {"code": "MENU-GRATIS-1", "name": "1 Menu Gratis", "cost_pod": 50,
+     "description": "1 menu gratis maks. Rp25.000 di merchant peserta."},
+    {"code": "GRATIS-ONGKIR", "name": "Gratis Ongkir Delivery", "cost_pod": 75,
+     "description": "Bebas ongkos kirim untuk 1 order DELIVERY_APP."},
+]
+
+
+def _unique_wallet(conn: sqlite3.Connection) -> str:
+    try:
+        from solders.keypair import Keypair
+    except Exception:  # pragma: no cover
+        Keypair = None  # type: ignore
+    for _ in range(10):
+        wallet = str(Keypair().pubkey()) if Keypair else f"PODPAY{secrets.token_hex(16)}"
+        clash = conn.execute(
+            "SELECT id FROM users WHERE wallet_devnet = ?", (wallet,)
+        ).fetchone()
+        if clash is None:
+            return wallet
+    raise PodError("Gagal membuat wallet Devnet unik.")  # pragma: no cover
+
+
+def register_user(
+    db_path: str | Path,
+    *,
+    full_name: str,
+    username_or_phone: str,
+    role: str,
+    shop_name: str | None = None,
+) -> dict:
+    """Daftarkan akun baru: users + wallet unik (+ profil merchant bila Merchant).
+
+    Merchant baru otomatis mendapat profil toko dengan saldo staking awal
+    demo (Rp1.000.000) dan kuota harian demo (Rp500.000) — sama seperti
+    merchant demo bawaan. Mengembalikan ``{"user": ..., "merchant": ...|None}``.
+    """
+    init_db(db_path)
+    name = str(full_name or "").strip()
+    if len(name) < 2 or len(name) > 80:
+        raise ValidationError("Nama lengkap wajib diisi (2-80 karakter).")
+    handle = normalize_handle(username_or_phone)
+    role_c = normalize_user_role(role)
+    shop = str(shop_name or "").strip()
+    if role_c == ROLE_MERCHANT and not shop:
+        raise ValidationError("Nama Toko wajib diisi untuk peran Merchant.")
+    if len(shop) > 80:
+        raise ValidationError("Nama Toko terlalu panjang (maks. 80 karakter).")
+
+    conn = connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        clash = conn.execute("SELECT id FROM users WHERE handle = ?", (handle,)).fetchone()
+        if clash is not None:
+            conn.execute("ROLLBACK")
+            raise UsernameTakenError(
+                f"Username/No. HP @{handle} sudah terdaftar. Pakai yang lain atau masuk sebagai akun demo."
+            )
+        wallet = _unique_wallet(conn)
+        now = utcnow_iso()
+        cursor = conn.execute(
+            """
+            INSERT INTO users (name, handle, role, wallet_devnet, tx_count,
+                               total_spend_idr, created_at)
+            VALUES (?, ?, ?, ?, 0, 0, ?)
+            """,
+            (name, handle, role_c, wallet, now),
+        )
+        user_id = cursor.lastrowid
+        merchant_profile = None
+        if role_c == ROLE_MERCHANT:
+            mcur = conn.execute(
+                """
+                INSERT INTO merchants (nama_toko, saldo_staking_idr, kuota_harian_idr,
+                                       kuota_terpakai_idr, kuota_date, user_id, created_at)
+                VALUES (?, ?, ?, 0, ?, ?, ?)
+                """,
+                (
+                    shop, DEFAULT_MERCHANT["saldo_staking_idr"],
+                    DEFAULT_MERCHANT["kuota_harian_idr"], today_utc(), user_id, now,
+                ),
+            )
+            mrow = conn.execute(
+                "SELECT * FROM merchants WHERE id = ?", (mcur.lastrowid,)
+            ).fetchone()
+            merchant_profile = _merchant_dict(mrow)
+        conn.execute("COMMIT")
+    except UsernameTakenError:
+        raise
+    except sqlite3.IntegrityError as exc:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise UsernameTakenError(
+            f"Username/No. HP @{handle} sudah terdaftar."
+        ) from exc
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+    return {"user": get_user(db_path, user_id), "merchant": merchant_profile}
+
+
+def get_merchant_for_user(db_path: str | Path, user_id: int) -> dict | None:
+    """Profil merchants milik akun merchant tertentu (None bila belum ada)."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        _sweep_expired(conn, _now(None))
+        row = conn.execute(
+            "SELECT * FROM merchants WHERE user_id = ? ORDER BY id LIMIT 1", (int(user_id),)
+        ).fetchone()
+        if row is None:
+            return None
+        return _ensure_daily_quota(conn, row["id"])
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Integrasi Delivery App eksternal per merchant
+# ---------------------------------------------------------------------------
+def normalize_integration_platform(raw: str) -> str:
+    """Nama/kode platform apa pun -> kode DB ('GOFOOD'|'GRABFOOD'|'SHOPEEFOOD')."""
+    if raw is None:
+        raise ValidationError("Platform integrasi wajib diisi (GOFOOD/GRABFOOD/SHOPEEFOOD).")
+    key = re.sub(r"[^a-z0-9]", "", str(raw).strip().lower())
+    try:
+        return PLATFORM_TO_INTEGRATION[PLATFORM_ALIASES[key]] \
+            if key in PLATFORM_ALIASES and PLATFORM_ALIASES[key] != PLATFORM_WALKIN \
+            else INTEGRATION_PLATFORMS[INTEGRATION_PLATFORMS.index(key.upper())]
+    except (KeyError, ValueError):
+        raise ValidationError(
+            f"Platform integrasi '{raw}' tidak dikenal. Pilihan: GOFOOD, GRABFOOD, SHOPEEFOOD."
+        ) from None
+
+
+def _integration_view(row: dict | None, merchant_id: int, code: str) -> dict:
+    base = {
+        "merchant_id": int(merchant_id),
+        "platform": code,
+        "platform_name": INTEGRATION_PLATFORM_NAMES[code],
+        "outlet_id_or_name": "",
+        "is_active": False,
+        "connected_at": None,
+    }
+    if row:
+        base.update(
+            outlet_id_or_name=row.get("outlet_id_or_name") or "",
+            is_active=bool(row.get("is_active")),
+            connected_at=row.get("connected_at"),
+        )
+        if row.get("id") is not None:
+            base["id"] = row["id"]
+    return base
+
+
+def list_integrations(db_path: str | Path, merchant_id: int) -> list[dict]:
+    """Pandangan lengkap 3 platform delivery untuk satu merchant.
+
+    Platform tanpa baris DB dikembalikan sebagai default nonaktif agar UI
+    selalu dapat menampilkan ketiga kartu sakelar.
+    """
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        merchant = conn.execute(
+            "SELECT id FROM merchants WHERE id = ?", (int(merchant_id),)
+        ).fetchone()
+        if merchant is None:
+            raise MerchantNotFoundError(f"Merchant id={merchant_id} tidak ditemukan.")
+        rows = {
+            r["platform"]: dict(r)
+            for r in conn.execute(
+                "SELECT * FROM merchant_integrations WHERE merchant_id = ?",
+                (int(merchant_id),),
+            ).fetchall()
+        }
+        return [_integration_view(rows.get(code), merchant_id, code)
+                for code in INTEGRATION_PLATFORMS]
+    finally:
+        conn.close()
+
+
+def get_integration(db_path: str | Path, merchant_id: int, platform: str) -> dict | None:
+    """Satu baris merchant_integrations (None bila belum pernah disimpan)."""
+    init_db(db_path)
+    code = normalize_integration_platform(platform)
+    conn = connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT * FROM merchant_integrations WHERE merchant_id = ? AND platform = ?",
+            (int(merchant_id), code),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def upsert_integration(
+    db_path: str | Path,
+    *,
+    merchant_id: int,
+    platform: str,
+    outlet_id_or_name: str | None = None,
+    is_active: bool = True,
+) -> dict:
+    """Aktifkan/nonaktifkan satu platform delivery untuk satu merchant.
+
+    Mengaktifkan wajib mengisi ID/Nama Outlet. Menonaktifkan tanpa outlet
+    baru mempertahankan outlet yang tersimpan. `connected_at` dicatat saat
+    baris pertama kali dibuat dan tidak berubah pada pembaruan berikutnya.
+    """
+    init_db(db_path)
+    code = normalize_integration_platform(platform)
+    outlet = str(outlet_id_or_name or "").strip()
+    if len(outlet) > 120:
+        raise ValidationError("ID/Nama Outlet terlalu panjang (maks. 120 karakter).")
+    active = bool(is_active)
+    if active and not outlet:
+        raise ValidationError(
+            "Isi ID/Nama Outlet terlebih dahulu untuk mengaktifkan "
+            f"{INTEGRATION_PLATFORM_NAMES[code]}."
+        )
+
+    conn = connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        merchant = conn.execute(
+            "SELECT id FROM merchants WHERE id = ?", (int(merchant_id),)
+        ).fetchone()
+        if merchant is None:
+            conn.execute("ROLLBACK")
+            raise MerchantNotFoundError(f"Merchant id={merchant_id} tidak ditemukan.")
+        existing = conn.execute(
+            "SELECT * FROM merchant_integrations WHERE merchant_id = ? AND platform = ?",
+            (int(merchant_id), code),
+        ).fetchone()
+        now = utcnow_iso()
+        if existing is None:
+            conn.execute(
+                """
+                INSERT INTO merchant_integrations
+                    (merchant_id, platform, outlet_id_or_name, is_active, connected_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (int(merchant_id), code, outlet or None, 1 if active else 0, now),
+            )
+        else:
+            final_outlet = outlet or existing["outlet_id_or_name"]
+            if active and not final_outlet:
+                conn.execute("ROLLBACK")
+                raise ValidationError(
+                    "Isi ID/Nama Outlet terlebih dahulu untuk mengaktifkan "
+                    f"{INTEGRATION_PLATFORM_NAMES[code]}."
+                )
+            conn.execute(
+                """
+                UPDATE merchant_integrations
+                SET outlet_id_or_name = ?, is_active = ?
+                WHERE merchant_id = ? AND platform = ?
+                """,
+                (final_outlet, 1 if active else 0, int(merchant_id), code),
+            )
+        conn.execute("COMMIT")
+    except (MerchantNotFoundError, ValidationError):
+        raise
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+    row = get_integration(db_path, merchant_id, code)
+    return _integration_view(row, merchant_id, code)
+
+
+def _integration_active_conn(conn: sqlite3.Connection, merchant_id: int, canonical_platform: str) -> bool:
+    code = PLATFORM_TO_INTEGRATION.get(canonical_platform)
+    if code is None:
+        return False
+    row = conn.execute(
+        "SELECT is_active FROM merchant_integrations WHERE merchant_id = ? AND platform = ?",
+        (int(merchant_id), code),
+    ).fetchone()
+    return bool(row and row[0])
+
+
+def is_integration_active(db_path: str | Path, merchant_id: int, platform: str) -> bool:
+    """Eval apakah merchant mengaktifkan platform delivery tertentu."""
+    init_db(db_path)
+    canonical = normalize_platform(platform)
+    conn = connect(db_path)
+    try:
+        return _integration_active_conn(conn, int(merchant_id), canonical)
+    finally:
+        conn.close()
+
+
+def _assert_platform_active(conn: sqlite3.Connection, merchant_id: int, canonical_platform: str) -> None:
+    if not _integration_active_conn(conn, merchant_id, canonical_platform):
+        raise PlatformNotActiveError(
+            f"{canonical_platform} belum diaktifkan untuk toko ini. "
+            f"Aktifkan dulu di kartu Integrasi Delivery App (isi ID/Nama Outlet), "
+            f"atau pakai mode DIRECT_WALKIN."
+        )
+
+
+def list_user_claims(
+    db_path: str | Path, user_id: int, role: str | None = None,
+) -> list[dict]:
+    """Semua claim milik satu akun (terbaru dulu), diperkaya info order & toko."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        _sweep_expired(conn, _now(None))
+        sql = """
+            SELECT c.*, o.tx_mode, o.platform, o.order_id, o.amount_idr,
+                   o.block_number, o.handshake_status, o.expires_at,
+                   o.solana_tx_sig, o.solana_mode, o.created_at AS order_created_at,
+                   m.nama_toko
+            FROM claims c
+            JOIN pod_orders o ON o.id = c.pod_order_id
+            JOIN merchants m ON m.id = o.merchant_id
+            WHERE c.user_id = ?
+        """
+        params: list = [int(user_id)]
+        if role:
+            sql += " AND c.role = ?"
+            params.append(role)
+        sql += " ORDER BY o.block_number DESC, c.id DESC"
+        rows = conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def user_token_summary(db_path: str | Path, user_id: int) -> dict:
+    """Saldo token satu akun dari claim-claimnya.
+
+    ``total/confirmed`` hanya menghitung claim pada blok CONFIRMED_MINTED;
+    ``pending`` adalah bagian yang terikat pada blok AWAITING_HANDSHAKE.
+    """
+    claims = list_user_claims(db_path, user_id)
+    confirmed = [c for c in claims if c["handshake_status"] == STATUS_CONFIRMED]
+    pending = [c for c in claims if c["handshake_status"] == STATUS_AWAITING]
+    return {
+        "confirmed_total": sum(c["token_amount"] for c in confirmed),
+        "locked": sum(c["token_amount"] for c in confirmed if c["status"] == "locked"),
+        "unlocked": sum(c["token_amount"] for c in confirmed if c["status"] == "unlocked"),
+        "pending_total": sum(c["token_amount"] for c in pending),
+        "claim_count": len(claims),
+        "confirmed_count": len(confirmed),
+    }
+
+
+def milestone_progress(user: dict) -> dict:
+    """Progres milestone satu akun tanpa konteks claim (untuk workspace)."""
+    role = user.get("role", "")
+    tx_count = int(user.get("tx_count", 0))
+    spend = int(user.get("total_spend_idr", 0))
+    tx_target = UNLOCK_TX_THRESHOLD.get(role, 0)
+    spend_target = UNLOCK_SPEND_THRESHOLD_IDR if role == ROLE_CUSTOMER else 0
+
+    def pct(value: int, target: int) -> float:
+        return 100.0 if target <= 0 else min(100.0, round(100.0 * value / target, 1))
+
+    return {
+        "role": role,
+        "tx_count": tx_count, "tx_target": tx_target, "tx_percent": pct(tx_count, tx_target),
+        "total_spend_idr": spend, "spend_target": spend_target,
+        "spend_percent": pct(spend, spend_target),
+        "days_target": UNLOCK_DAYS,
+        "eligible": is_unlock_eligible(role, tx_count=tx_count, total_spend_idr=spend),
+    }
+
+
+def _claims_for_order(conn: sqlite3.Connection, pod_order_id: int) -> list[dict]:
+    rows = conn.execute(
+        """
+        SELECT c.*, u.name AS user_name, u.handle AS user_handle, u.wallet_devnet AS user_wallet
+        FROM claims c LEFT JOIN users u ON u.id = c.user_id
+        WHERE c.pod_order_id = ? ORDER BY c.id
+        """,
+        (pod_order_id,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _order_dict(conn: sqlite3.Connection, row: sqlite3.Row, with_claims: bool = False) -> dict:
+    order = dict(row)
+    if with_claims:
+        order["claims"] = _claims_for_order(conn, row["id"])
+        order["split"] = {c["role"]: c["token_amount"] for c in order["claims"]}
+    return order
+
+
+def list_today_orders(db_path: str | Path, merchant_id: int = 1) -> list[dict]:
+    """Riwayat order hari ini (UTC), terbaru lebih dulu; sapu expiry dulu."""
+    exp = expire_stale_orders(db_path)
+    _ = exp  # efek samping disengaja: status handshake selalu terkini
+    conn = connect(db_path)
+    try:
+        _ensure_daily_quota(conn, merchant_id)
+        rows = conn.execute(
+            """
+            SELECT * FROM pod_orders
+            WHERE merchant_id = ? AND substr(created_at, 1, 10) = ?
+            ORDER BY block_number DESC, id DESC
+            """,
+            (merchant_id, today_utc()),
+        ).fetchall()
+        return [_order_dict(conn, r, with_claims=True) for r in rows]
+    finally:
+        conn.close()
+
+
+def _fetch_claim(conn: sqlite3.Connection, claim_code: str) -> dict:
+    row = conn.execute(
+        """
+        SELECT c.*, o.tx_mode, o.platform, o.order_id, o.pickup_pin, o.amount_idr,
+               o.block_number, o.prev_hash, o.pod_hash, o.hash_version,
+               o.handshake_status, o.expires_at, o.confirmed_at,
+               o.customer_user_id, o.courier_user_id,
+               o.solana_tx_sig, o.solana_mode, o.created_at AS order_created_at,
+               m.nama_toko, m.user_id AS merchant_user_id
+        FROM claims c
+        JOIN pod_orders o ON o.id = c.pod_order_id
+        JOIN merchants m ON m.id = o.merchant_id
+        WHERE c.claim_code = ?
+        """,
+        (str(claim_code).strip(),),
+    ).fetchone()
+    if row is None:
+        raise ClaimNotFoundError(f"Kode klaim '{claim_code}' tidak ditemukan.")
+    return dict(row)
+
+
+def get_claim(db_path: str | Path, claim_code: str) -> dict:
+    """Info claim + order terkait. Men-generate expiry lazy lebih dulu."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        _sweep_expired(conn, _now(None))
+        return _fetch_claim(conn, claim_code)
+    finally:
+        conn.close()
+
+
+def claim_page_data(db_path: str | Path, claim_code: str, user_id: int | None = None) -> dict:
+    """Konteks halaman /claim: claim, split lengkap, akun se-role, progres milestone."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        _sweep_expired(conn, _now(None))
+        claim = _fetch_claim(conn, claim_code)
+        order_row = conn.execute(
+            "SELECT * FROM pod_orders WHERE id = ?", (claim["pod_order_id"],)
+        ).fetchone()
+        splits = _claims_for_order(conn, claim["pod_order_id"])
+        role_users = conn.execute(
+            "SELECT * FROM users WHERE role = ? ORDER BY id", (claim["role"],)
+        ).fetchall()
+        users = [dict(r) for r in role_users]
+
+        selected = None
+        if claim.get("user_id"):
+            urow = conn.execute("SELECT * FROM users WHERE id = ?", (claim["user_id"],)).fetchone()
+            selected = dict(urow) if urow else None
+        if selected is None and user_id is not None:
+            urow = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+            selected = dict(urow) if urow else None
+        if selected is None and users:
+            selected = users[0]
+
+        progress = (
+            unlock_progress(selected, claim["role"], claim["created_at"])
+            if selected else None
+        )
+        return {
+            "claim": claim,
+            "order": dict(order_row),
+            "splits": splits,
+            "users": users,
+            "selected_user": selected,
+            "progress": progress,
+        }
+    finally:
+        conn.close()
+
+
+def list_explorer_blocks(db_path: str | Path, limit: int = 100) -> list[dict]:
+    """Seluruh blok PODPAY untuk PODPAY Scan (/explorer), terbaru lebih dulu."""
+    expire_stale_orders(db_path)
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT * FROM pod_orders ORDER BY block_number DESC, id DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+        blocks = []
+        for row in rows:
+            block = _order_dict(conn, row, with_claims=True)
+            sig = block.get("solana_tx_sig")
+            block["solscan_url"] = (
+                f"https://solscan.io/tx/{sig}?cluster=devnet" if sig else None
+            )
+            blocks.append(block)
+        return blocks
+    finally:
+        conn.close()
+
+
+def verify_chain(db_path: str | Path) -> dict:
+    """Verifikasi Unified Chained Hash dari genesis sampai blok terakhir.
+
+    Blok ``hash_version=1`` (migrasi Fase 1) diverifikasi dengan formula lama;
+    sisanya dengan Unified Hash. Mengembalikan dict berisi validitas dan
+    nomor blok pertama yang rusak bila ada.
+    """
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT * FROM pod_orders ORDER BY block_number ASC, id ASC"
+        ).fetchall()
+        prev_expected = GENESIS_PREV_HASH
+        for row in rows:
+            data = dict(row)
+            if data["prev_hash"] != prev_expected:
+                return {"valid": False, "blocks": len(rows), "broken_at": data["block_number"]}
+            if data.get("hash_version", 2) == 1:
+                recomputed = compute_pod_hash(
+                    data["platform"], data["order_id"], data["pickup_pin"]
+                )
+            else:
+                recomputed = compute_unified_hash(
+                    prev_hash=data["prev_hash"], tx_mode=data["tx_mode"],
+                    platform=data["platform"], order_id=data["order_id"],
+                    pickup_pin=data["pickup_pin"], amount_idr=data["amount_idr"],
+                    merchant_id=data["merchant_id"], created_at=data["created_at"],
+                )
+            if recomputed != data["pod_hash"]:
+                return {"valid": False, "blocks": len(rows), "broken_at": data["block_number"]}
+            prev_expected = data["pod_hash"]
+        return {"valid": True, "blocks": len(rows), "broken_at": None}
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Tahap 1 — kasir membuat transaksi (AWAITING_HANDSHAKE)
+# ---------------------------------------------------------------------------
+def create_pod(
+    db_path: str | Path,
+    *,
+    merchant_id: int = 1,
+    tx_mode: str = TX_DELIVERY,
+    platform: str | None = None,
+    order_id: str | None = None,
+    pickup_pin: str | None = None,
+    amount_idr: int,
+    order_note: str | None = None,
+    solana_client=None,  # diabaikan di Tahap 1: Solana dicatat saat CONFIRMED
+    now: datetime | None = None,
+) -> dict:
+    """Buat transaksi PODPAY Tahap 1: reservasi kuota + blok AWAITING_HANDSHAKE.
+
+    Untuk ``DIRECT_WALKIN``, platform/order_id/PIN dibuat sistem
+    (PIN dinamis 4-digit, kedaluwarsa 3 menit) — input kasir untuk
+    ketiganya diabaikan. Mode aplikasi (DELIVERY_APP/APP_SELF_PICKUP)
+    hanya boleh dari platform delivery yang **diaktifkan merchant ini**
+    (lihat merchant_integrations); kasir tidak pernah menginput menu —
+    cukup Order ID, PIN, dan nominal dari aplikasi.
+    """
+    init_db(db_path)
+    mode = normalize_tx_mode(tx_mode)
+    amount = clean_amount_idr(amount_idr)
+    now_dt = _now(now)
+    created_at = _iso(now_dt)
+
+    if mode == TX_WALKIN:
+        platform_c = PLATFORM_WALKIN
+        order_id_c = clean_order_id(order_id) if order_id and str(order_id).strip() \
+            else generate_walkin_order_id(now_dt)
+        pin_c = generate_dynamic_pin()
+        expires_at = _iso(now_dt + timedelta(seconds=WALKIN_TTL_SECONDS))
+    else:
+        platform_c = normalize_platform(platform)
+        if platform_c not in PLATFORMS:
+            raise ValidationError(
+                "Platform PODPAY_WALKIN hanya untuk mode DIRECT_WALKIN."
+            )
+        order_id_c = clean_order_id(order_id)
+        pin_c = clean_pickup_pin(pickup_pin)
+        expires_at = _iso(now_dt + timedelta(seconds=APP_HANDSHAKE_TTL_SECONDS))
+
+    note_c = str(order_note or "").strip()
+    if len(note_c) > 200:
+        raise ValidationError("Catatan pesanan terlalu panjang (maks. 200 karakter).")
+    note_c = note_c or None
+
+    # Pra-cek cepat: merchant, kuota, duplikat kombinasi, PIN walk-in aktif.
+    conn = connect(db_path)
+    try:
+        _sweep_expired(conn, now_dt)
+        merchant = _ensure_daily_quota(conn, int(merchant_id))
+        if mode != TX_WALKIN:
+            _assert_platform_active(conn, int(merchant_id), platform_c)
+        if amount > merchant["sisa_kuota_harian_idr"]:
+            raise QuotaExceededError(
+                f"Nominal Rp{amount:,} melebihi sisa kuota harian toko "
+                f"Rp{merchant['sisa_kuota_harian_idr']:,}."
+            )
+        dup = conn.execute(
+            "SELECT id FROM pod_orders WHERE platform = ? AND order_id = ? AND pickup_pin = ?",
+            (platform_c, order_id_c, pin_c),
+        ).fetchone()
+        if dup is not None and mode != TX_WALKIN:
+            raise DuplicatePoDError(
+                "PoD untuk kombinasi platform + Order ID + PIN ini sudah pernah dibuat."
+            )
+        if mode == TX_WALKIN:
+            # PIN dinamis harus unik di antara walk-in yang masih aktif.
+            for _ in range(20):
+                clash = conn.execute(
+                    """
+                    SELECT id FROM pod_orders
+                    WHERE platform = ? AND pickup_pin = ?
+                      AND handshake_status = 'AWAITING_HANDSHAKE'
+                    """,
+                    (platform_c, pin_c),
+                ).fetchone()
+                if clash is None:
+                    break
+                pin_c = generate_dynamic_pin()
+            else:  # pragma: no cover
+                raise PodError("Gagal menerbitkan PIN walk-in unik.")
+    finally:
+        conn.close()
+
+    conn = connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        _sweep_expired(conn, now_dt)
+        merchant = _ensure_daily_quota(conn, int(merchant_id))
+        if mode != TX_WALKIN:
+            _assert_platform_active(conn, int(merchant_id), platform_c)
+        if amount > merchant["sisa_kuota_harian_idr"]:
+            conn.execute("ROLLBACK")
+            raise QuotaExceededError(
+                f"Nominal Rp{amount:,} melebihi sisa kuota harian toko "
+                f"Rp{merchant['sisa_kuota_harian_idr']:,}."
+            )
+        dup = conn.execute(
+            "SELECT id FROM pod_orders WHERE platform = ? AND order_id = ? AND pickup_pin = ?",
+            (platform_c, order_id_c, pin_c),
+        ).fetchone()
+        if dup is not None and mode != TX_WALKIN:
+            conn.execute("ROLLBACK")
+            raise DuplicatePoDError(
+                "PoD untuk kombinasi platform + Order ID + PIN ini sudah pernah dibuat."
+            )
+
+        last = conn.execute(
+            "SELECT pod_hash, block_number FROM pod_orders ORDER BY block_number DESC LIMIT 1"
+        ).fetchone()
+        prev_hash = last["pod_hash"] if last else GENESIS_PREV_HASH
+        block_number = (last["block_number"] + 1) if last else 1
+        pod_hash = compute_unified_hash(
+            prev_hash=prev_hash, tx_mode=mode, platform=platform_c,
+            order_id=order_id_c, pickup_pin=pin_c, amount_idr=amount,
+            merchant_id=int(merchant_id), created_at=created_at,
+        )
+        split = compute_split(amount, mode, block_number)
+
+        try:
+            cursor = conn.execute(
+                """
+                INSERT INTO pod_orders
+                    (merchant_id, tx_mode, platform, order_id, pickup_pin,
+                     amount_idr, order_note, block_number, prev_hash, pod_hash, hash_version,
+                     handshake_status, expires_at, confirmed_at,
+                     solana_tx_sig, solana_mode, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2, 'AWAITING_HANDSHAKE', ?, NULL, NULL, NULL, ?)
+                """,
+                (
+                    int(merchant_id), mode, platform_c, order_id_c, pin_c, amount,
+                    note_c, block_number, prev_hash, pod_hash, expires_at, created_at,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            conn.execute("ROLLBACK")
+            raise DuplicatePoDError(
+                "PoD untuk kombinasi platform + Order ID + PIN ini sudah pernah dibuat."
+            ) from exc
+        order_db_id = cursor.lastrowid
+
+        merchant_user_id = merchant.get("user_id")
+        if merchant_user_id is None:
+            mu = conn.execute(
+                "SELECT id FROM users WHERE role = 'merchant' ORDER BY id LIMIT 1"
+            ).fetchone()
+            merchant_user_id = mu[0] if mu else None
+        merchant_user = None
+        if merchant_user_id is not None:
+            mrow = conn.execute("SELECT * FROM users WHERE id = ?", (merchant_user_id,)).fetchone()
+            merchant_user = dict(mrow) if mrow else None
+
+        claims: dict[str, dict] = {}
+        claims_list: list[dict] = []
+        for role in CLAIM_ROLES:
+            token_amount = split.get(role, 0)
+            if token_amount <= 0:
+                continue
+            is_merchant = role == ROLE_MERCHANT
+            is_protocol = role == ROLE_PROTOCOL
+            claim_code = None
+            claim_user_id = None
+            recipient = None
+            if role == ROLE_CUSTOMER:
+                claim_code = generate_claim_code(role)
+            elif role == ROLE_COURIER:
+                claim_code = generate_claim_code(role)
+            elif is_merchant:
+                claim_user_id = merchant_user_id
+                recipient = (
+                    f"{merchant_user['name']} (@{merchant_user['handle']})"
+                    if merchant_user else merchant["nama_toko"]
+                )
+            elif is_protocol:
+                recipient = "Protokol PODPAY"
+            for _attempt in range(5):
+                code_try = generate_claim_code(role) if claim_code and _attempt else claim_code
+                try:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO claims
+                            (pod_order_id, claim_code, role, user_id, token_amount,
+                             status, unlock_requirement, recipient_name_or_wallet,
+                             claimed_at, created_at)
+                        VALUES (?, ?, ?, ?, ?, 'locked', ?, ?, NULL, ?)
+                        """,
+                        (order_db_id, code_try, role, claim_user_id, token_amount,
+                         unlock_requirement_text(role), recipient, created_at),
+                    )
+                    claim_row = {
+                        "id": cur.lastrowid, "pod_order_id": order_db_id,
+                        "claim_code": code_try, "role": role, "user_id": claim_user_id,
+                        "token_amount": token_amount, "status": "locked",
+                        "unlock_requirement": unlock_requirement_text(role),
+                        "recipient_name_or_wallet": recipient,
+                        "claimed_at": None, "created_at": created_at,
+                    }
+                    claims[role] = claim_row
+                    claims_list.append(claim_row)
+                    break
+                except sqlite3.IntegrityError:
+                    if claim_code is None:
+                        raise
+                    continue
+            else:  # pragma: no cover
+                conn.execute("ROLLBACK")
+                raise PodError("Gagal membuat kode klaim unik.")
+
+        conn.execute(
+            "UPDATE merchants SET kuota_terpakai_idr = kuota_terpakai_idr + ? WHERE id = ?",
+            (amount, int(merchant_id)),
+        )
+        conn.execute("COMMIT")
+    except (DuplicatePoDError, QuotaExceededError, MerchantNotFoundError):
+        raise
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+    return {
+        "order": {
+            "id": order_db_id, "merchant_id": int(merchant_id),
+            "tx_mode": mode, "platform": platform_c, "order_id": order_id_c,
+            "pickup_pin": pin_c, "amount_idr": amount, "order_note": note_c,
+            "block_number": block_number, "prev_hash": prev_hash, "pod_hash": pod_hash,
+            "handshake_status": STATUS_AWAITING, "expires_at": expires_at,
+            "confirmed_at": None, "solana_tx_sig": None, "solana_mode": None,
+            "created_at": created_at, "nama_toko": merchant["nama_toko"],
+        },
+        "split": split,
+        "claims": claims_list,
+        "customer_claim": claims.get(ROLE_CUSTOMER),
+        "courier_claim": claims.get(ROLE_COURIER),
+        "merchant_claim": claims.get(ROLE_MERCHANT),
+        "protocol_claim": claims.get(ROLE_PROTOCOL),
+        "merchant": get_merchant(db_path, int(merchant_id)),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Tahap 2 — handshake oleh Konsumen/Kurir (CONFIRMED_MINTED + Solana)
+# ---------------------------------------------------------------------------
+def confirm_claim(
+    db_path: str | Path,
+    claim_code: str,
+    *,
+    user_id: int,
+    confirmation_pin: str,
+    solana_client=None,
+    now: datetime | None = None,
+) -> dict:
+    """Konfirmasi satu claim (langkah ke-2 handshake) atas akun terpilih.
+
+    * Konsumen mengonfirmasi → order ``CONFIRMED_MINTED`` dan bukti dicatat
+      ke Solana Devnet saat itu juga (fallback simulasi bila gagal).
+    * Kurir mengonfirmasi → bagiannya tercatat atas akunnya; minting tetap
+      menunggu konfirmasi Konsumen bila order masih ``AWAITING_HANDSHAKE``.
+    PIN salah / role akun tidak cocok / sudah diklaim / kedaluwarsa ditolak
+    tanpa mengubah status selain expiry lazy bila memang sudah lewat waktu.
+    """
+    init_db(db_path)
+    now_dt = _now(now)
+    pin = str(confirmation_pin or "").strip()
+    if not pin:
+        raise ValidationError("PIN konfirmasi wajib diisi.")
+    if not str(user_id or "").strip():
+        raise ValidationError("Akun wajib dipilih.")
+
+    # Fase baca: lookup + validasi awal (sebelum panggilan Solana).
+    conn = connect(db_path)
+    try:
+        claim = _fetch_claim(conn, claim_code)
+        order_row = conn.execute(
+            "SELECT * FROM pod_orders WHERE id = ?", (claim["pod_order_id"],)
+        ).fetchone()
+        if _expire_order_row(conn, order_row, now_dt):
+            raise HandshakeExpiredError(
+                "Handshake kedaluwarsa (EXPIRED): token menjadi orphaned dan tidak ter-mint."
+            )
+        if order_row["handshake_status"] == STATUS_EXPIRED:
+            raise HandshakeExpiredError(
+                "Handshake kedaluwarsa (EXPIRED): token menjadi orphaned dan tidak ter-mint."
+            )
+        if claim["claimed_at"] is not None:
+            raise AlreadyClaimedError("Kode klaim ini sudah pernah diklaim.")
+        user_row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+        if user_row is None:
+            raise UserNotFoundError(f"User id={user_id} tidak ditemukan.")
+        user = dict(user_row)
+        if user["role"] != claim["role"]:
+            raise ValidationError(
+                f"Akun @{user['handle']} ber-role {user['role']}, "
+                f"sedangkan klaim ini untuk role {claim['role']}."
+            )
+        if pin != claim["pickup_pin"]:
+            raise ValidationError("PIN konfirmasi salah. Transaksi tetap AWAITING_HANDSHAKE.")
+        order_snapshot = dict(order_row)
+        claim_snapshot = dict(claim)
+    finally:
+        conn.close()
+
+    # Solana hanya saat Konsumen menyelesaikan handshake (Tahap 2).
+    solana_tx_sig = None
+    solana_mode = None
+    will_mint = (
+        claim_snapshot["role"] == ROLE_CUSTOMER
+        and order_snapshot["handshake_status"] == STATUS_AWAITING
+    )
+    if will_mint and solana_client is not None:
+        try:
+            proof = solana_client.record_pod_memo(
+                pod_hash=order_snapshot["pod_hash"],
+                platform=order_snapshot["platform"],
+                order_id=order_snapshot["order_id"],
+                amount_idr=order_snapshot["amount_idr"],
+                tx_mode=order_snapshot["tx_mode"],
+                block_number=order_snapshot["block_number"],
+            )
+            solana_tx_sig = proof.get("tx_sig") or simulated_signature(order_snapshot["pod_hash"])
+            solana_mode = proof.get("mode") or "simulated"
+        except Exception:
+            solana_tx_sig = simulated_signature(order_snapshot["pod_hash"])
+            solana_mode = "simulated"
+
+    conn = connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        claim_now = _fetch_claim(conn, claim_code)
+        order_now = conn.execute(
+            "SELECT * FROM pod_orders WHERE id = ?", (claim_now["pod_order_id"],)
+        ).fetchone()
+        if _expire_order_row(conn, order_now, now_dt):
+            conn.execute("COMMIT")
+            raise HandshakeExpiredError(
+                "Handshake kedaluwarsa (EXPIRED): token menjadi orphaned dan tidak ter-mint."
+            )
+        if order_now["handshake_status"] == STATUS_EXPIRED:
+            conn.execute("ROLLBACK")
+            raise HandshakeExpiredError(
+                "Handshake kedaluwarsa (EXPIRED): token menjadi orphaned dan tidak ter-mint."
+            )
+        if claim_now["claimed_at"] is not None:
+            conn.execute("ROLLBACK")
+            raise AlreadyClaimedError("Kode klaim ini sudah pernah diklaim.")
+        if pin != claim_now["pickup_pin"]:
+            conn.execute("ROLLBACK")
+            raise ValidationError("PIN konfirmasi salah. Transaksi tetap AWAITING_HANDSHAKE.")
+
+        now_iso = _iso(now_dt)
+        recipient = f"{user['name']} (@{user['handle']})"
+        conn.execute(
+            "UPDATE claims SET user_id = ?, recipient_name_or_wallet = ?, claimed_at = ? WHERE id = ?",
+            (int(user_id), recipient, now_iso, claim_now["id"]),
+        )
+        conn.execute(
+            """
+            UPDATE users SET tx_count = tx_count + 1,
+                total_spend_idr = total_spend_idr + CASE WHEN role = 'customer' THEN ? ELSE 0 END
+            WHERE id = ?
+            """,
+            (order_now["amount_idr"], int(user_id)),
+        )
+        if claim_now["role"] == ROLE_COURIER:
+            conn.execute(
+                "UPDATE pod_orders SET courier_user_id = ? WHERE id = ?",
+                (int(user_id), order_now["id"]),
+            )
+
+        minted = False
+        if claim_now["role"] == ROLE_CUSTOMER and order_now["handshake_status"] == STATUS_AWAITING:
+            conn.execute(
+                """
+                UPDATE pod_orders SET handshake_status = 'CONFIRMED_MINTED',
+                    confirmed_at = ?, customer_user_id = ?,
+                    solana_tx_sig = ?, solana_mode = ?
+                WHERE id = ?
+                """,
+                (now_iso, int(user_id), solana_tx_sig, solana_mode, order_now["id"]),
+            )
+            # Bagian Merchant & Protokol ikut ter-mint saat handshake selesai.
+            conn.execute(
+                """
+                UPDATE claims SET claimed_at = ?
+                WHERE pod_order_id = ? AND role IN ('merchant', 'protocol')
+                  AND claimed_at IS NULL
+                """,
+                (now_iso, order_now["id"]),
+            )
+            minted = True
+
+        _refresh_unlocks(conn, int(user_id), now_dt)
+        conn.execute("COMMIT")
+    except (AlreadyClaimedError, HandshakeExpiredError, ValidationError):
+        raise
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+    claim_after = get_claim(db_path, claim_code)
+    user_after = get_user(db_path, int(user_id))
+    return {
+        "claim": claim_after,
+        "user": user_after,
+        "minted": minted,
+        "progress": unlock_progress(user_after, claim_after["role"], claim_after["created_at"], now_dt),
+    }

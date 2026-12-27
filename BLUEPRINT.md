@@ -1,0 +1,412 @@
+# BLUEPRINT — PODPAY (Proof-of-Delivery Value System)
+
+> PODPAY adalah platform ekosistem terpadu **Merchant × Courier × Customer**
+> yang menggandeng bukti order dari aplikasi merchant
+> (GoFood / GrabFood / ShopeeFood) maupun pembelian langsung di toko
+> (`PODPAY_WALKIN`). Proyek berjalan di `C:\pod-protocol` dan **tidak**
+> menyentuh folder lain (mis. `C:\bot-solana`).
+
+## 1. Lima Pilar Prinsip PODPAY
+
+### (1) A Peer-to-Peer Proof-of-Delivery Value System
+
+> *"Don't trust promises, verify every delivery."*
+
+Tidak ada pihak yang perlu percaya janji pihak lain. Setiap pengiriman /
+serah terima dibuktikan dengan PIN resmi aplikasi (atau Dynamic PIN toko),
+di-hash, dirantai, dan — setelah dikonfirmasi penerima — dicatat sebagai
+bukti ke Solana Devnet. Siapa pun dapat memverifikasi urutan blok di
+**PODPAY Scan** (`/explorer`) tanpa izin admin.
+
+### (2) Mint-on-PoD + Halving Otomatis
+
+* **0 pre-mine**: tidak ada token yang diterbitkan di awal. Token **baru
+  lahir hanya saat transaksi sah** terkonfirmasi (Mint-on-PoD).
+* Rasio dasar mint: **1 POD per Rp1.000** nominal transaksi.
+* **Transaksi valid minimum Rp10.000** — transaksi "receh" di bawah itu
+  ditolak dan tidak pernah tercatat sebagai blok.
+* **Halving otomatis**: total mint dasar berkurang separuh setiap
+  100 blok (`mint_total = (amount // 1000) // 2^halvings`, minimum 1 POD).
+  Blok 1–100 mint penuh, 101–200 separuh, dst. — sama untuk semua merchant.
+
+### (3) Dynamic Mint Split
+
+Pembagian hasil mint menyesuaikan mode transaksi (dibulatkan ke bawah per
+penerima; sisa pembulatan selalu ke Konsumen sehingga jumlah split ==
+total mint):
+
+| Mode | Konsumen | Kurir | Toko (Merchant) | Protokol |
+|---|---|---|---|---|
+| **DELIVERY_APP** (GoFood/GrabFood/ShopeeFood Delivery) | **50%** | **30%** | **15%** | **5%** |
+| **APP_SELF_PICKUP** (GoFood Pickup / Grab Self-Pickup / Shopee Ambil Sendiri) | **65%** | — | **25%** | **10%** |
+| **DIRECT_WALKIN** (beli langsung di toko) | **65%** | — | **25%** | **10%** |
+
+Contoh Rp50.000 pada blok awal (total mint 50 POD):
+
+* DELIVERY_APP → Konsumen 26 · Kurir 15 · Toko 7 · Protokol 2
+  (lantai 25/15/7/2 + sisa rounding 1 ke Konsumen).
+* APP_SELF_PICKUP / DIRECT_WALKIN → Konsumen 33 · Toko 12 · Protokol 5.
+
+Bagian bernilai 0 karena pembulatan bawah (mis. Protokol 5% dari total
+10 POD) tidak dibuatkan baris claim — tidak ada token hantu.
+
+### (4) Unified Chained SHA-256 Hash
+
+Setiap transaksi adalah satu **blok** yang terhubung ke hash blok
+sebelumnya — seperti blockchain:
+
+```
+pod_hash = SHA256( prev_hash | tx_mode | platform | order_id | pickup_pin
+                   | amount_idr | merchant_id | created_at )
+prev_hash(genesis) = 64 karakter '0'
+```
+
+* Blok tersimpan **immutable**: tidak ada tombol edit/cancel/hapus di
+  seluruh UI; satu-satunya transisi status adalah handshake Tahap 2 atau
+  kedaluwarsa otomatis.
+* `GET /explorer` dan `/api/explorer` menampilkan hasil `verify_chain()`
+  (rantai valid / blok pertama yang rusak) — perubahan satu angka nominal
+  di database akan langsung terdeteksi sebagai rantai putus.
+* Blok Fase 1 lama (`hash_version=1`, formula
+  `SHA256(platform|order_id|pin)`) dimigrasi apa adanya dan diverifikasi
+  dengan formula lamanya; blok baru selalu `hash_version=2`.
+
+### (5) 2-Step Cryptographic Handshake
+
+```
+Tahap 1 — Kasir / Pickup            Tahap 2 — Konsumen (dan Kurir)
+─────────────────────────           ──────────────────────────────
+Input PIN resmi aplikasi            Buka QR /claim/{code},
+(PIN aplikasi / Dynamic PIN)        pilih akun, masukkan PIN konfirmasi
+        │                                     │
+        ▼ benar                               ▼ benar
+status = AWAITING_HANDSHAKE          status = CONFIRMED_MINTED
+kuota staking toko TER-RESERVASI     token ter-mint (LOCKED),
+(blok dibuat, token BELUM lahir)     bukti dicatat ke Solana Devnet
+        │
+        └─ lewat expires_at tanpa konfirmasi ─► EXPIRED (orphaned)
+           reservasi kuota dilepas, token tidak pernah ter-mint
+```
+
+* PIN Tahap 1 adalah PIN yang dilihat kasir/kurir dari aplikasi; PIN
+  Tahap 2 adalah PIN yang sama yang dimasukkan Konsumen (bukti ia yang
+  menerima barang). Untuk DIRECT_WALKIN, PIN Tahap 1 adalah Dynamic
+  Counter PIN 4-digit terbitan sistem (berlaku **3 menit**) yang tampil
+  di layar kasir untuk dimasukkan Konsumen.
+* Konfirmasi Konsumen adalah pemicu minting + pencatatan Solana.
+  Kurir dapat mengonfirmasi bagiannya lebih dulu (tercatat atas akunnya),
+  tetapi minting tetap menunggu Konsumen.
+* Kedaluwarsa bersifat **lazy & otomatis** (disapu pada setiap pembacaan):
+  aplikasi 15 menit (`APP_HANDSHAKE_TTL_SECONDS=900`), walk-in 3 menit.
+  **Tidak ada tombol batal dari admin.**
+
+### Dual Milestone Unlock (bagian dari Pilar 2 & 5)
+
+Token hasil mint berstatus **LOCKED** sampai milestone akun terpenuhi
+(dihitung dari statistik akun `users`, dievaluasi ulang setiap konfirmasi):
+
+| Akun | Syarat A (milestone) | Syarat B (waktu) |
+|---|---|---|
+| Konsumen (`customer`) | ≥ 5x transaksi **DAN** akumulasi belanja ≥ Rp100.000 | ATAU ≥ 30 hari sejak PoD diterbitkan |
+| Kurir (`courier`) | ≥ 10x pengantaran | ATAU ≥ 30 hari sejak PoD diterbitkan |
+
+Bagian Toko & Protokol adalah token operasional yang terkunci mengikuti
+kebijakan protokol (tidak ikut milestone pengguna).
+
+## 2. Arsitektur
+
+```
+        ┌────────────────────── UI PODPAY (templates/) ──────────────────────┐
+        │  /            Pintu Masuk Terpadu (5 Pilar, statistik, login/daftar)│
+        │  /merchant    Ruang Kerja Toko · /courier Kurir · /customer Konsumen │
+        │  /claim/{code} Klaim & Akun (sesi dikenali; PIN Tahap 2, split, bar)│
+        │  /explorer    PODPAY Scan ala Solscan (semua blok + tautan Solscan) │
+        └─────────────▲────────────────────────────────▲─────────────────────┘
+                      │ HTML Tailwind CDN (QR: qrcodejs)│ Solscan ↗ (eksternal)
+┌───────────────────── app.py (FastAPI, port 49001) ───────────────────────┐
+│  Sesi cookie · 3 Workspace (guard role) · Handshake · Explorer · API     │
+└─────────────────────▲───────────────────────────────────────────────────┘
+                      │ pod_core/pod_service.py (core engine)
+        ┌─────────────┴──────────────┐        ┌────────────────────────────┐
+        ▼                            ▼        └─────────▲──────────────────┘
+┌───────────────────────┐  ┌──────────────────┐         │ Memo tx (Tahap 2 saja)
+│ SQLite data/pod_mvp.db│  │ Solana Devnet    │   pod_core/solana_client.py
+│ users · merchants     │  │ (fallback simulasi│◄────────┘ (wallet proyek)
+│ pod_orders (chain)    │  │  offline)        │
+│ claims (split locked) │  └──────────────────┘
+└───────────────────────┘
+```
+
+| Komponen | Teknologi | Peran |
+|---|---|---|
+| `app.py` | FastAPI + Uvicorn | Pintu masuk, sesi HMAC HttpOnly, 3 workspace, handshake, explorer, API JSON — port **49001** |
+| `pod_core/pod_service.py` | Python murni | Registrasi akun/wallet/profil merchant, 3 mode, split+halving, chained hash, handshake, expiry, milestone, saldo per akun |
+| `pod_core/database.py` | SQLite3 | Skema `users`/`pod_orders`/`claims`, seed demo, migrasi Fase 1 |
+| `pod_core/solana_client.py` | `solders` + `solana` | Keypair Devnet proyek, Memo tx saat CONFIRMED, fallback simulasi |
+| `templates/` | HTML + Tailwind CDN | Halaman Depan, Ruang Kerja Toko/Kurir/Konsumen, Klaim & Akun, PODPAY Scan |
+
+## 3. Sistem Akun
+
+Tabel `users` — satu ekosistem, tiga role:
+
+```sql
+users (
+  id INTEGER PK, name TEXT, handle TEXT UNIQUE,
+  role TEXT CHECK IN ('merchant','courier','customer'),
+  wallet_devnet TEXT, tx_count INTEGER DEFAULT 0,
+  total_spend_idr INTEGER DEFAULT 0, created_at TEXT
+)
+```
+
+Akun demo ter-seed otomatis (wallet Devnet demo digenerate saat seed;
+secret dibuang — demo saja):
+
+| Role | Nama | Handle | Statistik awal (demo) |
+|---|---|---|---|
+| merchant | Toko Demo PODPAY | `@tokodemo` | terhubung ke `merchants.id=1` |
+| courier | Andi Kurir | `@kurir_andi` | 3 pengantaran |
+| courier | Rina Kurir | `@kurir_rina` | 0 |
+| customer | Sari Konsumen | `@sari` | 2 transaksi, belanja Rp45.000 |
+| customer | Budi Konsumen | `@budi` | 0 |
+
+Statistik bergerak lewat handshake: konfirmasi Konsumen menambah
+`tx_count`(+1) dan `total_spend_idr`(+nominal) miliknya; konfirmasi Kurir
+menambah `tx_count`(+1) miliknya. Statistik inilah bahan baku Dual
+Milestone Unlock dan bar progres di halaman klaim.
+
+**Pendaftaran akun baru** (`POST /register`, juga `POST /api/register`):
+input Nama Lengkap, Username/No. HP (dinormalisasi menjadi `handle` unik —
+nomor HP disimpan sebagai digitnya), dan Peran. Sistem otomatis membuat
+wallet Devnet unik; khusus Merchant, wajib mengisi **Nama Toko** dan
+langsung mendapat profil `merchants` dengan staking awal demo
+Rp1.000.000 / kuota harian Rp500.000 yang terhubung ke akunnya.
+Merchant baru mulai dengan **semua integrasi delivery nonaktif** dan
+mengaktifkannya sendiri (lihat §4.1); khusus merchant demo bawaan,
+ketiga platform ter-seed aktif agar kasir demo langsung bisa dipakai.
+
+**Sesi login** disimpan sebagai cookie `podpay_session` **HttpOnly**
+(`SameSite=Lax`, max-age 7 hari) berisi payload JSON
+`{uid, role, handle, iat, exp}` yang **ditandatangani HMAC-SHA256**
+(secret dari env `PODPAY_SESSION_SECRET`; default hanya untuk dev lokal).
+Cookie yang diubah/dirusak/expired ditolak, dan role pada payload harus
+tetap cocok dengan role akun di DB. Tombol **Keluar / Ganti Peran**
+(`POST|GET /logout`) menghapus cookie. Login cepat akun demo dilakukan per
+tab peran di halaman depan (`POST /login`) — MVP tanpa password, lihat §9.
+
+Tiga **Ruang Kerja** khusus per role (mobile-first, tailored UI):
+`/merchant` (kasir 3 mode + Dynamic PIN/countdown + QR instan + meteran
+kuota + saldo bagian Toko 15%/25%), `/courier` (input cepat Kode
+Klaim/QR penjemputan + saldo 30% + bar 10x + riwayat CONFIRMED/AWAITING),
+`/customer` (form Kode Klaim & PIN Langkah ke-2 + saldo 50%/65% + bar Dual
+Milestone + katalog voucher/menu gratis). Akses tanpa sesi dialihkan ke
+`/?next=<workspace>`; akses dengan role yang salah ditolak **403**.
+Tautan QR `/claim/{code}` tetap publik, namun **mengenali sesi**: bila role
+akun yang masuk cocok dengan role klaim, akun tersebut dipilih otomatis
+pada form konfirmasi.
+
+## 4. Tiga Mode Transaksi
+
+| Aspek | DELIVERY_APP | APP_SELF_PICKUP | DIRECT_WALKIN |
+|---|---|---|---|
+| Platform | GoFood/GrabFood/ShopeeFood | sama | `PODPAY_WALKIN` (otomatis) |
+| Order ID | input kasir | input kasir | otomatis `WALKIN-YYYYMMDD-XXXXXX` |
+| PIN Tahap 1 | PIN resmi aplikasi | PIN resmi aplikasi | **Dynamic Counter PIN 4-digit** dari sistem |
+| Split | 4-way 50/30/15/5 | 3-way 65/25/10 | 3-way 65/25/10 |
+| Kurir | ada (QR Kurir) | tidak ada | tidak ada |
+| Kedaluwarsa handshake | 15 menit | 15 menit | **3 menit** (`expires_at`) |
+
+Ruang Kerja Toko (`/merchant`, khusus role merchant) menampilkan pilihan
+mode; field aplikasi disembunyikan untuk DIRECT_WALKIN, dan hasil walk-in
+menampilkan Dynamic PIN besar + countdown 3 menit berbasis `expires_at`
+dari server. Transaksi dari `/orders` selalu atas profil toko milik akun
+yang sedang login.
+
+Form transaksi aplikasi **super ringkas tanpa input menu** — kasir toko
+tidak perlu mengetik ulang isi pesanan yang sudah ada di aplikasi
+delivery: cukup pilih pil platform, Order ID, PIN Penjemputan, dan Total
+Harga Rp. Mode DIRECT_WALKIN tetap mengandalkan kedatangan konsumen ke
+toko, dengan kolom **Catatan Pesanan/Menu opsional** (`order_note`)
+bersama nominal dan Dynamic Counter PIN 4-digit.
+
+### 4.1 Integrasi Delivery App Eksternal per Merchant
+
+Tabel `merchant_integrations`
+(`id, merchant_id, platform GOFOOD|GRABFOOD|SHOPEEFOOD, outlet_id_or_name,
+is_active, connected_at`, unik per merchant+platform) menyimpan outlet
+delivery-food eksternal setiap toko. Kartu/tab **"Integrasi Delivery App"**
+di `/merchant` menampilkan ketiga platform dengan sakelar aktif/nonaktif
+dan kolom ID/Nama Outlet (mengaktifkan wajib mengisi outlet;
+menonaktifkan mempertahankan outlet tersimpan). Endpoint:
+`POST /merchant/integrations` (form handler sesi merchant) dan
+`POST /api/merchant/integrations` (+ `GET /api/merchant/integrations`).
+Bila sesi merchant ada, merchant tujuan dipaksa profilnya sendiri;
+tanpa sesi, API publik menerima `merchant_id` eksplisit (kompatibilitas).
+
+Penegakan di core engine (`create_pod`): mode DELIVERY_APP dan
+APP_SELF_PICKUP **hanya boleh dari platform yang sedang diaktifkan
+merchant tersebut** — selain itu ditolak `PlatformNotActiveError`
+(400, "belum diaktifkan") sebelum kuota/order tertulis. DIRECT_WALKIN
+tidak memerlukan integrasi apa pun. UI form hanya menampilkan **pil
+platform yang aktif**; bila belum ada yang aktif, form menampilkan
+ajakan cepat untuk mengaktifkannya di kartu integrasi.
+
+**Merchant Staking** tidak berubah dari Fase 1: nominal tiap blok
+**ter-reservasi** dari kuota harian sejak Tahap 1
+(`kuota_terpakai_idr += amount`, reset harian UTC). Saat blok EXPIRED,
+reservasi dilepas (`MAX(0, terpakai − amount)`) — bloknya tetap di rantai.
+Merchant demo: staking Rp1.000.000, kuota harian Rp500.000.
+
+## 5. Chained Hash & Anti-Manipulasi
+
+* Urutan blok ditentukan `block_number` (bertambah 1 persis, unik);
+  `prev_hash` blok *n* = `pod_hash` blok *n−1*; blok pertama menunjuk
+  genesis `000…0` (64 nol).
+* Anti-duplikat tetap berlaku: kombinasi `platform+order_id+pin` dan
+  `pod_hash` unik (duplikat ditolak 409 sebelum blok tertulis — dan
+  sebelum kuota ter-reservasi).
+* Dynamic PIN walk-in dijamin unik di antara walk-in yang masih
+  `AWAITING_HANDSHAKE` (generate ulang bila bentrok).
+* `verify_chain()` menghitung ulang setiap hash dari field tersimpan;
+  mengubah nominal/hash di DB akan memunculkan `broken_at` di
+  `/health`, `/api/explorer`, dan PODPAY Scan.
+
+## 6. Integrasi Solana Devnet (dicatat di Tahap 2)
+
+* Wallet proyek `devnet_keypair.json` (wajib `.gitignore`, dibuat otomatis).
+* Pencatatan terjadi **saat handshake selesai** (`CONFIRMED_MINTED`),
+  bukan saat kasir membuat blok — blok AWAITING/EXPIRED tidak pernah
+  masuk Solana.
+* Transaksi berisi instruksi Memo v2:
+  `PODPAY|{tx_mode}|{platform}|{order_id}|Rp{amount}|block:{n}|hash:{pod_hash[:24]}`.
+  Signature disimpan di `pod_orders.solana_tx_sig` (+ `solana_mode`).
+* **Fallback wajib**: mode `offline`/`simulated`, atau kegagalan jaringan
+  apa pun pada mode `auto` (lambat, 429, wallet 0 SOL, RPC down) →
+  signature simulasi deterministik. Kegagalan Devnet tidak menggagalkan
+  handshake. Atur lewat env `POD_SOLANA_MODE` / `POD_SOLANA_RPC_URL`.
+* PODPAY Scan menautkan signature ke
+  `https://solscan.io/tx/<sig>?cluster=devnet` (signature simulasi tetap
+  ditautkan apa adanya dengan label mode `simulated`).
+
+Wallet baru bersaldo 0 sehingga transaksi asli biasanya jatuh ke simulasi;
+isi lewat faucet Devnet resmi agar mode `auto` mencatat signature asli
+yang bisa diverifikasi di Solscan.
+
+## 7. Skema Database (`data/pod_mvp.db`)
+
+```sql
+users (
+  id INTEGER PK, name TEXT, handle TEXT UNIQUE,
+  role TEXT CHECK IN ('merchant','courier','customer'),
+  wallet_devnet TEXT, tx_count INTEGER, total_spend_idr INTEGER, created_at TEXT
+)
+merchants (
+  id INTEGER PK, nama_toko TEXT, saldo_staking_idr INTEGER,
+  kuota_harian_idr INTEGER, kuota_terpakai_idr INTEGER, kuota_date TEXT,
+  user_id INTEGER FK→users, created_at TEXT
+)
+merchant_integrations (
+  id INTEGER PK, merchant_id FK→merchants,
+  platform TEXT CHECK IN ('GOFOOD','GRABFOOD','SHOPEEFOOD'),
+  outlet_id_or_name TEXT, is_active INTEGER (0/1), connected_at TEXT,
+  UNIQUE (merchant_id, platform)
+)
+pod_orders (
+  id INTEGER PK, merchant_id FK→merchants,
+  tx_mode TEXT CHECK IN ('DELIVERY_APP','APP_SELF_PICKUP','DIRECT_WALKIN'),
+  platform TEXT CHECK IN ('GoFood','GrabFood','ShopeeFood','PODPAY_WALKIN'),
+  order_id TEXT, pickup_pin TEXT, amount_idr INTEGER CHECK > 0,
+  order_note TEXT,  -- catatan pesanan/menu opsional (terutama walk-in)
+  block_number INTEGER UNIQUE, prev_hash TEXT, pod_hash TEXT UNIQUE,
+  hash_version INTEGER,                       -- 1 = warisan Fase 1, 2 = Unified
+  handshake_status TEXT CHECK IN
+      ('AWAITING_HANDSHAKE','CONFIRMED_MINTED','EXPIRED'),
+  expires_at TEXT, confirmed_at TEXT,
+  customer_user_id INTEGER FK→users, courier_user_id INTEGER FK→users,
+  solana_tx_sig TEXT, solana_mode TEXT, created_at TEXT,
+  UNIQUE (platform, order_id, pickup_pin)
+)
+claims (
+  id INTEGER PK, pod_order_id FK→pod_orders,
+  claim_code TEXT UNIQUE,                     -- NULL untuk merchant/protocol
+  role TEXT CHECK IN ('customer','courier','merchant','protocol'),
+  user_id INTEGER FK→users, token_amount INTEGER CHECK > 0,
+  status TEXT DEFAULT 'locked' CHECK IN ('locked','unlocked'),
+  unlock_requirement TEXT, recipient_name_or_wallet TEXT,
+  claimed_at TEXT, created_at TEXT
+)
+```
+
+**Migrasi otomatis**: DB Fase 1 yang sudah ada direbuild oleh `init_db`
+(data lama dipertahankan sebagai blok `hash_version=1` berstatus
+`CONFIRMED_MINTED`, dijahit berantai menurut `id` lama), lalu akun demo
+di-seed. Tidak ada data yang dibuang. Upgrade integrasi hanya
+menambahkan tabel `merchant_integrations` + kolom `pod_orders.order_note`
+di DB yang sudah ada (tanpa rebuild), plus seed outlet demo untuk
+merchant bawaan bila belum ada baris integrasi baginya.
+
+## 8. Antarmuka & Rute
+
+| Rute | Fungsi |
+|---|---|
+| `GET /` | **Halaman Depan / Pintu Masuk Terpadu**: profil PODPAY, ringkasan 5 Pilar, statistik rantai live, tombol publik ke `/explorer`, 3 tab login demo per peran + form Daftar Akun Baru |
+| `POST /register` · `POST /login` · `GET\|POST /logout` | Daftar akun (wallet unik + profil merchant bila Merchant) / login demo / keluar — sesi signed HttpOnly cookie |
+| `GET /merchant` | **Ruang Kerja Toko** (guard merchant): kartu Integrasi Delivery App (sakelar + ID/Nama Outlet), form kasir ringkas tanpa menu (pil hanya platform aktif), Dynamic PIN + countdown walk-in, QR, meteran kuota, saldo Toko |
+| `POST /merchant/integrations` | Form handler aktif/nonaktifkan GoFood/GrabFood/ShopeeFood milik toko yang login |
+| `GET\|POST /api/merchant/integrations` | Integrasi per merchant via JSON (sesi merchant dipaksa profilnya; tanpa sesi wajib `merchant_id`) |
+| `GET /courier` · `POST /courier/confirm` | **Ruang Kerja Kurir** (guard courier): input cepat Kode Klaim/QR, saldo 30%, bar 10x, riwayat CONFIRMED/AWAITING |
+| `GET /customer` · `POST /customer/confirm` | **Ruang Kerja Konsumen** (guard customer): form Kode Klaim & PIN Langkah ke-2, saldo 50%/65%, bar Dual Milestone, katalog voucher/menu gratis |
+| `POST /orders` | Tahap 1 kasir sesi merchant (profilnya sendiri) → AWAITING_HANDSHAKE (409 duplikat, 400 validasi/kuota/minimum) |
+| `GET /claim/{claim_code}` | Klaim & Akun (publik, mengenali sesi): akun sesi dipilih otomatis bila role cocok; PIN konfirmasi, split, bar milestone |
+| `POST /claim/{claim_code}` | Tahap 2 handshake (`user_id` + `confirmation_pin`): Konsumen → CONFIRMED_MINTED + Solana; PIN salah 400, sudah klaim 409, kedaluwarsa 410 |
+| `GET /explorer` | **PODPAY Scan**: statistik, validitas chain, semua blok (Block #, Unified Hash, Prev Hash, mode, status, split per akun, tautan Solscan) |
+| `GET /health` | `{status, service: podpay, solana_*, chain}` |
+| `POST /api/orders` | Buat transaksi 3 mode via JSON (walk-in mengembalikan `pickup_pin` dinamis + `expires_at`) |
+| `POST /api/claims/{code}/confirm` | Konfirmasi handshake via JSON `{user_id, confirmation_pin}` |
+| `GET /api/claims/{code}` | Claim + split + kandidat akun + progres milestone |
+| `POST /api/register` · `POST /api/login` · `GET /api/me` | Daftar/login JSON (set cookie sesi) / akun dari sesi (401 bila anonim) |
+| `GET /api/users?role=` · `GET /api/users/{id}` | Daftar/detail akun |
+| `GET /api/merchants/{id}` | Merchant + sisa kuota (setelah sapu expiry) |
+| `GET /api/explorer` | Blok-blok + status chain (JSON) |
+
+QR Code digambar di browser (`qrcodejs` CDN) dari URL klaim absolut; kode
+klaim & URL tetap tercetak sebagai teks bila CDN tak terjangkau.
+
+## 9. Keamanan, Keterbatasan MVP & Roadmap
+
+* PIN disimpan plaintext sesuai model data MVP (PIN aplikasi memang
+  rahasia sesaat). Produksi: simpan hanya HMAC/PIN-hash + secret server,
+  file Dynamic PIN walk-in lewat kanal aman, dan rate-limit percobaan PIN
+  konfirmasi (saat ini PIN salah hanya ditolak, boleh dicoba lagi —
+  jendela 3/15 menit membatasinya).
+* Login demo cepat (dan pendaftaran) belum memakai password — siapa pun
+  yang memegang perangkat dapat mengklik akun demo atau memilih akun lain
+  di form klaim. Produksi: password ter-hash (argon2/bcrypt) atau wallet
+  connect Solana, secret sesi dari env terpisah per lingkungan
+  (`PODPAY_SESSION_SECRET`, `PODPAY_COOKIE_SECURE=1` di HTTPS), dan — untuk
+  form klaim — hanya akun pemilik sesi yang boleh mengonfirmasi bagiannya.
+  Katalog voucher saat ini tampilan saja (penyerahan di kasir); ledger
+  penebusan + pemotongan saldo unlocked adalah fase berikutnya.
+  API JSON lama (`/api/orders`, konfirmasi) belum diautentikasi, kompatibel
+  dengan client Fase 1–2.
+* SPL Token asli belum di-mint ke wallet pengguna; Fase 1–2 PODPAY
+  mencatat kepemilikan sebagai `claims` LOCKED di SQLite + bukti Memo
+  Devnet. Fase berikutnya: mint/transfer SPL saat `unlocked`, job unlock
+  berkala, indexer rekonsiliasi signature simulasi → asli.
+* Satu merchant demo ter-seed (`merchants.id=1` ↔ `@tokodemo`).
+
+## 10. Menjalankan & Menguji
+
+```powershell
+cd C:\pod-protocol
+pip install -r requirements.txt
+python app.py            # http://127.0.0.1:49001  (POD_PORT untuk port lain)
+$env:POD_SOLANA_MODE='offline'; python app.py   # tanpa jaringan sama sekali
+python -m unittest discover -s tests -v         # seluruh suite, tanpa jaringan
+```
+
+Alur coba cepat: buka `/` → tab Toko → masuk cepat `@tokodemo` (ketiga
+integrasi delivery demo sudah aktif) → buat transaksi DELIVERY_APP di
+`/merchant` cukup dengan Order ID + PIN + nominal dari aplikasi → QR Konsumen dibuka dengan sesi
+`@sari` (tab Konsumen) → masukkan PIN yang sama di `/customer` (atau QR)
+→ CONFIRMED_MINTED → lihat di `/explorer`. Untuk DIRECT_WALKIN, masukkan
+4 digit Dynamic PIN dari layar kasir sebelum countdown 3 menit habis.

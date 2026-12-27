@@ -1,0 +1,163 @@
+{% extends "base.html" %}
+{% block title %}PODPAY — Pintu Masuk Terpadu{% endblock %}
+
+{% block content %}
+{% include "_header.html" %}
+
+<main class="max-w-5xl mx-auto px-4 py-6 space-y-6">
+  {% if error %}
+  <div class="bg-red-50 border border-red-200 text-red-800 rounded-xl px-4 py-3 text-sm" role="alert">{{ error }}</div>
+  {% endif %}
+  {% if success %}
+  <div class="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-4 py-3 text-sm" role="status">{{ success }}</div>
+  {% endif %}
+
+  {% if current_user %}
+  <section class="bg-indigo-600 text-white rounded-3xl p-6 flex flex-wrap items-center gap-4">
+    <div>
+      <p class="font-bold text-lg">Anda masuk sebagai {{ current_user.name }}</p>
+      <p class="text-sm opacity-80">@{{ current_user.handle }} · role {{ current_user.role }} · wallet {{ current_user.wallet_devnet or '-' }}</p>
+    </div>
+    <div class="ml-auto flex gap-2">
+      <a href="{{ '/' + current_user.role }}" class="bg-white text-indigo-700 font-bold px-4 py-2.5 rounded-xl">Buka Ruang Kerja {{ current_user.role | capitalize }}</a>
+      <form method="post" action="/logout"><button type="submit" class="bg-indigo-500 hover:bg-indigo-400 font-bold px-4 py-2.5 rounded-xl">Keluar / Ganti Peran</button></form>
+    </div>
+  </section>
+  {% endif %}
+
+  <!-- Profil ringkas -->
+  <section class="bg-white rounded-3xl shadow-sm p-6 sm:p-8">
+    <p class="text-[11px] uppercase tracking-widest text-indigo-600 font-bold">A Peer-to-Peer Proof-of-Delivery Value System</p>
+    <h1 class="text-3xl sm:text-4xl font-extrabold mt-2 leading-tight">PODPAY</h1>
+    <p class="text-slate-600 mt-3 max-w-2xl">
+      Ekosistem terpadu <strong>Merchant × Courier × Customer</strong> yang menggandeng bukti order
+      GoFood, GrabFood &amp; ShopeeFood — maupun pembelian langsung di toko (<span class="font-mono">PODPAY_WALKIN</span>).
+      *"Don't trust promises, verify every delivery."*
+    </p>
+    <div class="flex flex-wrap gap-2 mt-5">
+      <a href="/explorer" class="bg-slate-900 hover:bg-slate-700 text-white font-bold px-5 py-3 rounded-xl">Lihat PODPAY Scan (publik, tanpa login) →</a>
+      <a href="#masuk" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-5 py-3 rounded-xl">Masuk / Daftar</a>
+    </div>
+    <!-- Statistik live -->
+    <div class="grid grid-cols-2 md:grid-cols-5 gap-3 mt-6 text-center">
+      <div class="bg-slate-50 rounded-xl py-3 px-1"><p class="text-[11px] uppercase text-slate-500">Blok</p><p class="font-extrabold text-xl">{{ stats.total }}</p></div>
+      <div class="bg-slate-50 rounded-xl py-3 px-1"><p class="text-[11px] uppercase text-slate-500">Terkonfirmasi</p><p class="font-extrabold text-xl text-emerald-600">{{ stats.confirmed }}</p></div>
+      <div class="bg-slate-50 rounded-xl py-3 px-1"><p class="text-[11px] uppercase text-slate-500">Menunggu Handshake</p><p class="font-extrabold text-xl text-amber-600">{{ stats.awaiting }}</p></div>
+      <div class="bg-slate-50 rounded-xl py-3 px-1"><p class="text-[11px] uppercase text-slate-500">POD Ter-mint</p><p class="font-extrabold text-xl text-indigo-600">{{ stats.total_minted }}</p></div>
+      <div class="bg-slate-50 rounded-xl py-3 px-1 col-span-2 md:col-span-1">
+        <p class="text-[11px] uppercase text-slate-500">Chain · Akun</p>
+        <p class="font-bold text-sm mt-1 {% if chain.valid %}text-emerald-600{% else %}text-red-600{% endif %}">{% if chain.valid %}VALID{% else %}RUSAK #{{ chain.broken_at }}{% endif %} · {{ user_count }} akun</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5 Pilar -->
+  <section>
+    <h2 class="font-extrabold text-xl mb-3">5 Pilar Prinsip PODPAY</h2>
+    <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+      <div class="bg-white rounded-2xl shadow-sm p-5"><p class="font-extrabold text-indigo-600">1</p><h3 class="font-bold mt-1">Peer-to-Peer Proof-of-Delivery Value System</h3><p class="text-sm text-slate-500 mt-1">"Don't trust promises, verify every delivery" — bukti serah terima ter-hash, terantai, dan terverifikasi siapa pun.</p></div>
+      <div class="bg-white rounded-2xl shadow-sm p-5"><p class="font-extrabold text-indigo-600">2</p><h3 class="font-bold mt-1">Mint-on-PoD + Halving Otomatis</h3><p class="text-sm text-slate-500 mt-1">0 pre-mine; token lahir hanya saat transaksi sah. Dasar 1 POD per Rp1.000, minimum Rp10.000, halving tiap 100 blok.</p></div>
+      <div class="bg-white rounded-2xl shadow-sm p-5"><p class="font-extrabold text-indigo-600">3</p><h3 class="font-bold mt-1">Dynamic Mint Split</h3><p class="text-sm text-slate-500 mt-1">Delivery App 4-way 50/30/15/5 (Konsumen/Kurir/Toko/Protokol); Self Pick-Up &amp; Walk-In 3-way 65/25/10.</p></div>
+      <div class="bg-white rounded-2xl shadow-sm p-5"><p class="font-extrabold text-indigo-600">4</p><h3 class="font-bold mt-1">Unified Chained SHA-256 Hash</h3><p class="text-sm text-slate-500 mt-1">prev_hash berantai seperti blockchain; immutable tanpa tombol edit/cancel/hapus. Mode: DELIVERY_APP, APP_SELF_PICKUP, DIRECT_WALKIN.</p></div>
+      <div class="bg-white rounded-2xl shadow-sm p-5"><p class="font-extrabold text-indigo-600">5</p><h3 class="font-bold mt-1">2-Step Cryptographic Handshake</h3><p class="text-sm text-slate-500 mt-1">Kasir PIN → AWAITING_HANDSHAKE; konfirmasi Konsumen → CONFIRMED_MINTED + Solana Devnet; lewat batas waktu → EXPIRED.</p></div>
+      <div class="bg-slate-900 text-white rounded-2xl shadow-sm p-5"><p class="font-extrabold text-emerald-400">Scan</p><h3 class="font-bold mt-1">PODPAY Scan — Publik</h3><p class="text-sm text-slate-400 mt-1">Telusuri semua blok, split token per akun, dan tautan Solscan Devnet tanpa perlu login.</p><a href="/explorer" class="inline-block mt-3 text-sm font-bold text-emerald-300 underline">Buka /explorer →</a></div>
+    </div>
+  </section>
+
+  <!-- Masuk / Daftar -->
+  <section id="masuk" class="bg-white rounded-3xl shadow-sm p-6 sm:p-8 scroll-mt-24">
+    <div class="flex gap-2 mb-5" role="tablist" aria-label="Pilih peran">
+      <button type="button" data-tab-btn="merchant" class="tab-btn px-4 py-2 rounded-full font-bold text-sm bg-slate-900 text-white">Toko / Merchant</button>
+      <button type="button" data-tab-btn="courier" class="tab-btn px-4 py-2 rounded-full font-bold text-sm bg-slate-100">Kurir / Courier</button>
+      <button type="button" data-tab-btn="customer" class="tab-btn px-4 py-2 rounded-full font-bold text-sm bg-slate-100">Konsumen / Customer</button>
+      <button type="button" data-tab-btn="daftar" class="tab-btn px-4 py-2 rounded-full font-bold text-sm bg-slate-100">Daftar Akun Baru</button>
+    </div>
+
+    {% for role_key, role_label in [('merchant','Toko / Merchant'),('courier','Kurir / Courier'),('customer','Konsumen / Customer')] %}
+    <div data-tab-panel="{{ role_key }}" class="{% if active_tab != role_key %}hidden{% endif %}">
+      <h3 class="font-bold">Login Cepat Akun Demo — {{ role_label }}</h3>
+      <p class="text-xs text-slate-500 mb-3">Akun demo tanpa password (MVP): satu klik masuk ke ruang kerja {{ role_key }}.</p>
+      <div class="grid sm:grid-cols-2 gap-2">
+        {% for u in demo_users[role_key] %}
+        <form method="post" action="/login" class="border border-slate-200 rounded-2xl p-3 flex items-center gap-3">
+          <input type="hidden" name="user_id" value="{{ u.id }}" />
+          <input type="hidden" name="next" value="{{ next_url }}" />
+          <div class="min-w-0">
+            <p class="font-bold text-sm truncate">{{ u.name }} <span class="text-indigo-600">@{{ u.handle }}</span></p>
+            <p class="text-[11px] text-slate-400 truncate">{{ u.tx_count }}x transaksi{% if u.role == 'customer' %} · belanja Rp{{ u.total_spend_idr | idr }}{% endif %} · {{ (u.wallet_devnet or '')[:16] }}…</p>
+          </div>
+          <button type="submit" class="ml-auto shrink-0 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold px-3 py-2 rounded-xl">Masuk</button>
+        </form>
+        {% endfor %}
+      </div>
+    </div>
+    {% endfor %}
+
+    <div data-tab-panel="daftar" class="{% if active_tab != 'daftar' %}hidden{% endif %}">
+      <h3 class="font-bold">Daftar Akun Baru</h3>
+      <p class="text-xs text-slate-500 mb-4">Wallet Devnet unik dibuat otomatis. Merchant langsung mendapat profil toko + staking awal demo.</p>
+      <form method="post" action="/register" class="grid sm:grid-cols-2 gap-4 max-w-2xl">
+        <div>
+          <label for="full_name" class="block text-sm font-medium mb-1">Nama Lengkap</label>
+          <input id="full_name" name="full_name" required value="{{ form.full_name or '' }}" placeholder="mis. Dina Rahmawati" class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <div>
+          <label for="username_or_phone" class="block text-sm font-medium mb-1">Username / No. HP</label>
+          <input id="username_or_phone" name="username_or_phone" required value="{{ form.username_or_phone or '' }}" placeholder="mis. dina_new atau 081234567890" autocomplete="username" class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <div>
+          <label for="role" class="block text-sm font-medium mb-1">Peran</label>
+          <select id="role" name="role" required class="w-full border border-slate-300 rounded-xl px-3 py-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500">
+            <option value="merchant" {% if form.role == 'merchant' %}selected{% endif %}>Merchant (Toko)</option>
+            <option value="courier" {% if form.role == 'courier' %}selected{% endif %}>Courier (Kurir)</option>
+            <option value="customer" {% if form.role == 'customer' %}selected{% endif %}>Customer (Konsumen)</option>
+          </select>
+        </div>
+        <div id="shop-field">
+          <label for="shop_name" class="block text-sm font-medium mb-1">Nama Toko <span class="text-slate-400 font-normal">(khusus Merchant)</span></label>
+          <input id="shop_name" name="shop_name" value="{{ form.shop_name or '' }}" placeholder="mis. Warung Dina" class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <div class="sm:col-span-2">
+          <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-6 py-3 rounded-xl">Daftar &amp; Masuk ke Ruang Kerja</button>
+        </div>
+      </form>
+    </div>
+  </section>
+
+  <section class="grid sm:grid-cols-3 gap-3">
+    <a href="{{ '/merchant' if not current_user or current_user.role == 'merchant' else '/' + current_user.role }}" class="bg-white rounded-2xl shadow-sm p-5 hover:ring-2 ring-indigo-300 block"><p class="font-extrabold">Ruang Kerja Toko</p><p class="text-sm text-slate-500 mt-1">Kasir 3 mode, Dynamic PIN, QR instan, kuota staking. Khusus merchant.</p></a>
+    <a href="{{ '/courier' if not current_user or current_user.role == 'courier' else '/' + current_user.role }}" class="bg-white rounded-2xl shadow-sm p-5 hover:ring-2 ring-emerald-300 block"><p class="font-extrabold">Ruang Kerja Kurir</p><p class="text-sm text-slate-500 mt-1">Scan kode penjemputan, saldo 30%, progres 10x pengantaran. Khusus courier.</a>
+    <a href="{{ '/customer' if not current_user or current_user.role == 'customer' else '/' + current_user.role }}" class="bg-white rounded-2xl shadow-sm p-5 hover:ring-2 ring-amber-300 block"><p class="font-extrabold">Ruang Kerja Konsumen</p><p class="text-sm text-slate-500 mt-1">Handshake Langkah ke-2, saldo 50%/65%, Dual Milestone, katalog voucher.</a>
+  </section>
+</main>
+<footer class="text-center text-[11px] text-slate-400 pb-6">PODPAY · Don't trust promises, verify every delivery</footer>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var buttons = document.querySelectorAll("[data-tab-btn]");
+  var panels = document.querySelectorAll("[data-tab-panel]");
+  function activate(tab) {
+    buttons.forEach(function (b) {
+      var on = b.getAttribute("data-tab-btn") === tab;
+      b.className = "tab-btn px-4 py-2 rounded-full font-bold text-sm " + (on ? "bg-slate-900 text-white" : "bg-slate-100");
+    });
+    panels.forEach(function (p) { p.classList.toggle("hidden", p.getAttribute("data-tab-panel") !== tab); });
+  }
+  buttons.forEach(function (b) { b.addEventListener("click", function () { activate(b.getAttribute("data-tab-btn")); }); });
+  var initial = "{{ active_tab or 'masuk' }}";
+  activate(document.querySelector("[data-tab-panel='" + initial + "']") ? initial : "merchant");
+
+  var roleSel = document.getElementById("role");
+  var shopField = document.getElementById("shop-field");
+  var shopInput = document.getElementById("shop_name");
+  function syncShop() {
+    var isMerchant = roleSel && roleSel.value === "merchant";
+    if (shopField) shopField.classList.toggle("hidden", !isMerchant);
+    if (shopInput) { if (isMerchant) shopInput.setAttribute("required", ""); else shopInput.removeAttribute("required"); }
+  }
+  if (roleSel) { roleSel.addEventListener("change", syncShop); syncShop(); }
+})();
+</script>
+{% endblock %}

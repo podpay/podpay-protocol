@@ -1,0 +1,404 @@
+# PODPAY
+
+### A Peer-to-Peer Proof-of-Delivery Value System
+
+> **"Don't trust promises, verify every delivery."**
+
+PODPAY adalah platform ekosistem terpadu **Merchant × Courier × Customer**
+yang mengubah setiap serah terima pesanan — dari aplikasi delivery
+GoFood, GrabFood, ShopeeFood maupun pembelian langsung di toko — menjadi
+bukti digital yang dapat diverifikasi semua pihak: di-hash dengan
+SHA-256, dirantai seperti blockchain, dikonfirmasi penerima, dan dicatat
+ke Solana Devnet. Token reward (POD) lahir hanya dari transaksi yang
+benar-benar terjadi, dan terkunci sampai loyalitas penggunanya terbukti.
+
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![Solana](https://img.shields.io/badge/Solana-Devnet-9945FF?logo=solana&logoColor=white)
+![License](https://img.shields.io/badge/License-TBD-lightgrey)
+
+**Daftar isi:** [Latar Belakang](#latar-belakang-masalah) ·
+[Lima Pilar Prinsip](#lima-pilar-prinsip-podpay) ·
+[Fitur Utama MVP](#fitur-utama-mvp) ·
+[Instalasi & Menjalankan](#instalasi--menjalankan-lokal) ·
+[Struktur Proyek](#struktur-folder-proyek) ·
+[Roadmap](#roadmap-pengembangan) ·
+[Keamanan](#keamanan--catatan-penting-sebelum-publikasi) ·
+[Dokumentasi Lengkap](#dokumentasi-lengkap-blueprintmd)
+
+---
+
+## Latar Belakang Masalah
+
+Empat pihak bertemu dalam satu pesanan makanan, tetapi bukti
+serah-terimanya tidak dimiliki bersama. Masing-masing pihak hanya
+memegang potongan kebenaran — inilah **4-Way Gridlock** yang ingin
+dipecahkan PODPAY:
+
+| Pihak | Yang dimilikinya hari ini | Gridlock-nya |
+|---|---|---|
+| **Toko (Merchant)** | PIN pickup yang hanya terlihat sesaat di tablet/aplikasi | Harus mengetik ulang pesanan dari aplikasi delivery ke sistem lain; tidak punya bukti pengiriman yang bisa diaudit ulang; kuota & insentif promosi platform tidak transparan |
+| **Aplikasi Delivery** (GoFood/GrabFood/ShopeeFood) | Data order & PIN asli — satu-satunya sumber kebenaran | Bukti bersifat tertutup (*closed system*): merchant, kurir, dan konsumen tidak bisa memverifikasi apa pun di luar aplikasi |
+| **Kurir (Courier)** | PIN penjemputan sesaat di layar | Reputasi & insentif tidak portabel — loyalitas bertahun-tahun hilang begitu berpindah platform; tidak ada bukti pengantaran yang bisa dibawa ke mana pun |
+| **Konsumen (Customer)** | Aplikasi di ponselnya | Poin/loyalty terkunci di satu aplikasi, mudah kedaluwarsa, tidak bisa diverifikasi maupun dipindahtangankan; tidak ada bukti bersama bahwa ia benar menerima pesanannya |
+
+Akibatnya sederhana: **tidak ada pihak yang perlu percaya janji pihak
+lain — tetapi juga tidak ada pihak yang bisa membuktikan apa pun kepada
+pihak lain.** Sengketa "pesanan tidak diterima", PIN yang disalahgunakan,
+atau poin yang hilang hanya bisa diputuskan oleh satu platform tertutup.
+
+### Bagaimana PODPAY Menjadi Solusi
+
+PODPAY menaruh satu lapisan bukti bersama di atas keempat pihak —
+tanpa menggantikan aplikasi mana pun:
+
+```
+Toko menginput Order ID + PIN         Konsumen membuka QR,
+aplikasi + nominal (Tahap 1)          memilih akun, memasukkan PIN (Tahap 2)
+        │                                       │
+        ▼ benar                                 ▼ benar
+Blok dibuat: AWAITING_HANDSHAKE        Blok CONFIRMED_MINTED
+  • Unified Chained Hash dihitung        • Token ter-mint (Dynamic Split)
+  • Kuota staking toko ter-reservasi     • Bukti dicatat ke Solana Devnet (Memo)
+        │                                 • Semua orang bisa memverifikasi
+        └─ tanpa konfirmasi ─► EXPIRED     di PODPAY Scan (/explorer)
+           (orphaned, tak ter-mint)
+```
+
+1. **Kasir tidak mengetik ulang menu.** Pesanan sudah ada di aplikasi
+   delivery; kasir cukup memasukkan Order ID, PIN penjemputan, dan total
+   harga dari aplikasi — atau membiarkan sistem menerbitkan Dynamic
+   Counter PIN untuk pembelian langsung di toko.
+2. **Bukti dibuat bersama, bukan oleh satu platform.** PIN Tahap 1 dari
+   kasir/kurir dan konfirmasi PIN Tahap 2 dari konsumen adalah dua tanda
+   tangan kriptografis atas serah terima yang sama.
+3. **Reward lahir dari transaksi itu sendiri** (bukan janji promosi):
+   token dengan jatah jelas untuk konsumen, kurir, toko, dan protokol —
+   dan tetap terkunci sampai loyalitasnya terbukti (**Dual Milestone
+   Unlock**).
+4. **Semua orang bisa memverifikasi.** Setiap blok berantai hash dan
+   tercatat ke Solana Devnet; PODPAY Scan menampilkan seluruh rantai
+   beserta tautan Solscan — *"Don't trust promises, verify every
+   delivery."*
+
+---
+
+## Lima Pilar Prinsip PODPAY
+
+### 1. A Peer-to-Peer Proof-of-Delivery Value System
+
+PODPAY adalah sistem nilai *peer-to-peer* berbasis bukti pengiriman:
+tidak ada perantara tunggal yang dipercaya secara membabi buta. Toko,
+Kurir, dan Konsumen saling membuktikan serah terima melalui PIN dan
+hash, dan siapa pun dapat memverifikasi rantai bloknya di
+[PODPAY Scan](https://solscan.io/?cluster=devnet) — halaman explorer
+publik PODPAY sendiri ada di `/explorer`.
+
+### 2. Mint-on-PoD + Halving Otomatis
+
+- **0 pre-mine** — tidak ada token yang diterbitkan di awal. Token baru
+  lahir **hanya** saat transaksi selesai terkonfirmasi (*Mint-on-PoD*).
+- Rasio dasar mint: **1 POD per Rp1.000** nominal transaksi.
+- **Transaksi valid minimum Rp10.000** — transaksi di bawah itu ditolak
+  dan tidak pernah menjadi blok.
+- **Halving otomatis** — total mint dasar separuhnya setiap 100 blok
+  (blok 1–100 penuh, 101–200 separuh, dst.), sama untuk semua merchant.
+
+### 3. Dynamic Mint Split
+
+Pembagian hasil mint menyesuaikan mode transaksi (dibulatkan ke bawah,
+sisa rounding ke Konsumen, jumlah split selalu sama dengan total mint):
+
+| Mode | Konsumen | Kurir | Toko | Protokol |
+|---|---|---|---|---|
+| **DELIVERY_APP** (4-Way Split) | 50% | 30% | 15% | 5% |
+| **APP_SELF_PICKUP** (3-Way Split) | 65% | — | 25% | 10% |
+| **DIRECT_WALKIN** (3-Way Split) | 65% | — | 25% | 10% |
+
+### 4. Unified Chained SHA-256 Hash
+
+Setiap transaksi adalah satu blok yang terhubung ke hash blok
+sebelumnya — seperti blockchain:
+
+```
+pod_hash = SHA256( prev_hash | tx_mode | platform | order_id | pickup_pin
+                   | amount_idr | merchant_id | created_at )
+```
+
+Blok bersifat **immutable**: tidak ada tombol edit/cancel/hapus di
+seluruh UI. Satu-satunya transisi status adalah handshake Tahap 2 atau
+kedaluwarsa otomatis. `verify_chain()` (tampil di `/health`, API, dan
+PODPAY Scan) menghitung ulang seluruh rantai — manipulasi satu angka
+saja langsung terdeteksi.
+
+### 5. 2-Step Cryptographic Handshake
+
+- **Tahap 1 — Kasir/Pickup:** PIN resmi aplikasi (atau Dynamic PIN)
+  membuat blok `AWAITING_HANDSHAKE` dan mereservasi kuota staking toko.
+- **Tahap 2 — Konfirmasi Konsumen:** QR dibuka, akun dipilih, PIN
+  dimasukkan → status `CONFIRMED_MINTED`, token ter-mint, bukti dicatat
+  ke Solana Devnet.
+- **Kedaluwarsa otomatis:** melewati `expires_at` (3 menit walk-in,
+  15 menit aplikasi) tanpa konfirmasi → `EXPIRED` (orphaned, token
+  tidak pernah ter-mint, reservasi kuota dilepas). Tidak ada tombol
+  batal dari admin.
+
+Token hasil minting berstatus **LOCKED** sampai **Dual Milestone
+Unlock** terpenuhi: Konsumen ≥5x transaksi **dan** akumulasi belanja
+≥Rp100.000 (atau 30 hari); Kurir ≥10x pengantaran (atau 30 hari).
+
+---
+
+## Fitur Utama MVP
+
+### Sistem Akun 3 Peran & Halaman Depan Terpadu
+
+- Halaman depan (`/`) menampilkan profil PODPAY, ringkasan 5 Pilar,
+  statistik rantai live, dan tombol publik ke `/explorer` **tanpa login**.
+- Tiga tab masuk peran (Toko/Merchant, Kurir/Courier, Konsumen/Customer)
+  dengan login cepat akun demo, plus **form Daftar Akun Baru** (Nama
+  Lengkap, Username/No. HP, Peran, Nama Toko khusus Merchant) yang
+  otomatis membuat akun `users`, wallet Devnet unik, dan profil merchant
+  dengan staking awal demo.
+- Sesi login disimpan sebagai cookie **HttpOnly bertanda tangan
+  HMAC-SHA256**; tombol *Keluar / Ganti Peran* ada di header. Link QR
+  `/claim/{code}` tetap publik dan mengenali sesi yang sedang login.
+
+### Ruang Kerja Khusus (Mobile-First, Tailored UI)
+
+| Ruang Kerja | Fokus |
+|---|---|
+| **`/merchant` — Toko** | Kasir 3 mode transaksi, Dynamic Counter PIN + countdown 3 menit, QR Pembeli & Kurir instan, meteran kuota staking harian, saldo token bagian Toko (15%/25%) |
+| **`/courier` — Kurir** | Input cepat Kode Klaim / scan QR penjemputan, saldo bagian Kurir (30%), bar progres menuju 10x Pengantaran Tervalidasi, riwayat `CONFIRMED_MINTED` vs `AWAITING_HANDSHAKE` |
+| **`/customer` — Konsumen** | Form Kode Klaim & PIN Langkah ke-2 Handshake, saldo bagian Konsumen (50%/65%), bar progres Dual Milestone Unlock (5x transaksi & Rp100.000), katalog penukaran voucher/menu gratis |
+
+### Integrasi Delivery Eksternal GoFood / GrabFood / ShopeeFood
+
+Kartu **Integrasi Delivery App** di `/merchant` memungkinkan setiap toko
+mengaktifkan/menonaktifkan GoFood, GrabFood, dan ShopeeFood serta
+mengisi ID/Nama Outlet (`merchant_integrations`). Form aplikasi hanya
+menampilkan pil platform yang aktif, dan core engine **menolak**
+transaksi dari platform yang belum diaktifkan toko tersebut. Form kasir
+super ringkas **tanpa input menu** — cukup Order ID, PIN Penjemputan,
+dan Total Harga Rp dari aplikasi delivery.
+
+### Direct Walk-In dengan Dynamic Counter PIN
+
+Untuk pembelian langsung di toko (`PODPAY_WALKIN`), sistem otomatis
+menerbitkan **Dynamic Counter PIN 4-digit yang berlaku 3 menit** di
+layar kasir (plus kolom catatan pesanan/menu opsional) untuk dimasukkan
+Konsumen sebagai konfirmasi — tanpa aplikasi apa pun.
+
+### PODPAY Scan (`/explorer`)
+
+Explorer publik bergaya Solscan: statistik chain, validitas rantai,
+dan seluruh blok (Block #, Unified Hash, Prev Hash, mode, status
+handshake, split token per akun) beserta tautan langsung ke
+`solscan.io/tx/<sig>?cluster=devnet` untuk blok yang tercatat di Solana.
+
+### Lainnya
+
+- **Merchant Staking & kuota harian** — nominal tiap blok ter-reservasi
+  dari kuota staking toko sejak Tahap 1, terlepas otomatis saat blok
+  kedaluwarsa, reset harian (UTC).
+- **Solana Devnet dengan fallback** — bukti dicatat sebagai transaksi
+  Memo saat handshake selesai; mode `offline` dan kegagalan jaringan apa
+  pun otomatis beralih ke signature simulasi deterministik sehingga
+  kasir tidak pernah terhenti karena RPC.
+- **API JSON** untuk orders, konfirmasi handshake, users, merchant, dan
+  explorer (lihat [`BLUEPRINT.md`](BLUEPRINT.md) §8).
+
+---
+
+## Instalasi & Menjalankan Lokal
+
+### Prasyarat
+
+- Python **3.10+** (proyek dikembangkan & diuji di Python 3.12)
+- [Git](https://git-scm.com/downloads) (untuk berkontribusi/publikasi)
+- Koneksi internet hanya dibutuhkan untuk memuat CDN Tailwind/QRCode di
+  browser dan — opsional — RPC Solana Devnet
+
+### Langkah Instalasi
+
+```powershell
+# 1) Salin repo & masuk ke folder proyek
+git clone <url-repo-podpay>
+cd pod-protocol
+
+# 2) Instal dependensi Python
+pip install -r requirements.txt
+
+# 3) Jalankan server (port default 49001)
+python app.py
+```
+
+Server berjalan di **http://127.0.0.1:49001**:
+
+| URL | Halaman |
+|---|---|
+| `/` | Halaman Depan — profil, 5 Pilar, statistik, login/daftar |
+| `/merchant` | Ruang Kerja Toko (login role merchant) |
+| `/courier` | Ruang Kerja Kurir (login role courier) |
+| `/customer` | Ruang Kerja Konsumen (login role customer) |
+| `/claim/{claim_code}` | Konfirmasi handshake via QR |
+| `/explorer` | PODPAY Scan (publik) |
+
+Database SQLite (`data/pod_mvp.db`), wallet Devnet proyek
+(`devnet_keypair.json`), dan akun demo dibuat **otomatis** saat pertama
+kali aplikasi berjalan — ketiganya sudah masuk `.gitignore` dan tidak
+boleh pernah ter-commit.
+
+### Alur Coba Cepat (Demo)
+
+1. Buka `/` → tab **Toko / Merchant** → *Masuk* sebagai `@tokodemo`
+   (ketiga integrasi delivery demo sudah aktif).
+2. Buat transaksi `DELIVERY_APP`: pilih pil GoFood, isi Order ID, PIN
+   Penjemputan, Total Harga Rp → blok `AWAITING_HANDSHAKE` + QR terbit.
+3. *Keluar / Ganti Peran* → tab **Konsumen / Customer** → masuk sebagai
+   `@sari` → di `/customer` masukkan Kode Klaim QR + PIN yang sama →
+   blok menjadi `CONFIRMED_MINTED`, POD ter-mint & tercatat ke Devnet.
+4. Lihat bloknya di `/explorer`; konfirmasi bagian Kurir sebagai
+   `@kurir_andi` di `/courier`.
+
+### Konfigurasi (Environment Variables)
+
+| Variabel | Default | Keterangan |
+|---|---|---|
+| `POD_PORT` | `49001` | Port server |
+| `POD_HOST` | `0.0.0.0` | Host bind |
+| `POD_DB_PATH` | `data/pod_mvp.db` | Path database SQLite |
+| `POD_SOLANA_MODE` | `auto` | `auto` (coba Devnet) atau `offline`/`simulated` (tanpa jaringan) |
+| `POD_SOLANA_RPC_URL` | `https://api.devnet.solana.com` | Endpoint RPC Solana |
+| `PODPAY_SESSION_SECRET` | *(dev default)* | Secret penandatangan cookie sesi — **wajib diganti di produksi** |
+| `PODPAY_COOKIE_SECURE` | *(kosong)* | Set `1` agar cookie sesi hanya dikirim via HTTPS |
+
+Tanpa jaringan sama sekali:
+
+```powershell
+$env:POD_SOLANA_MODE='offline'
+python app.py
+```
+
+> **Catatan wallet Devnet:** keypair proyek baru bersaldo 0 SOL, sehingga
+> transaksi asli biasanya gagal fee dan otomatis jatuh ke signature
+> simulasi (mode tetap tercatat jujur di setiap blok). Isi wallet lewat
+> faucet Devnet resmi agar mode `auto` mulai mencatat signature asli
+> yang bisa diverifikasi di Solscan.
+
+### Menjalankan Test
+
+Seluruh suite (unit + integrasi web/API, tanpa jaringan) mencakup akun &
+sesi, 3 mode, split/halving, chained hash, handshake, expiry, dual
+milestone, integrasi delivery, workspace, migrasi DB, dan `/explorer`:
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+---
+
+## Struktur Folder Proyek
+
+```
+pod-protocol/
+├── app.py                  # Aplikasi FastAPI: landing, sesi, 3 workspace,
+│                           # handshake, PODPAY Scan, API JSON (port 49001)
+├── BLUEPRINT.md            # Dokumentasi arsitektur lengkap (5 Pilar,
+│                           # skema DB, aturan bisnis, keamanan)
+├── README.md               # Dokumentasi ini
+├── requirements.txt        # Dependensi Python
+├── .gitignore              # Rahasia & artefak lokal (keypair, DB, .env, ...)
+│
+├── pod_core/               # Core engine PODPAY
+│   ├── database.py         # Skema SQLite (users, merchants, integrations,
+│   │                       # pod_orders berantai, claims), seed demo, migrasi
+│   ├── pod_service.py      # Registrasi akun, 3 mode, split+halving,
+│   │                       # chained hash, handshake, expiry, milestone
+│   └── solana_client.py    # Wallet Devnet proyek, tx Memo, fallback simulasi
+│
+├── templates/              # Antarmuka web (Tailwind CDN, mobile-first)
+│   ├── home.html           # Halaman Depan / pintu masuk terpadu
+│   ├── merchant.html       # Ruang Kerja Toko + Integrasi Delivery App
+│   ├── courier.html        # Ruang Kerja Kurir
+│   ├── customer.html       # Ruang Kerja Konsumen + katalog voucher
+│   ├── claim.html          # Halaman klaim QR (mengenali sesi)
+│   ├── explorer.html       # PODPAY Scan (/explorer)
+│   ├── _header.html        # Header bersama (akun + Keluar/Ganti Peran)
+│   ├── forbidden.html      # Halaman 403 antar-peran
+│   └── base.html           # Layout dasar
+│
+├── tests/                  # Unit & integration test (unittest, tanpa jaringan)
+│   ├── test_pod_protocol.py
+│   ├── test_sessions_workspaces.py
+│   └── test_merchant_integrations.py
+│
+├── data/                   # [git-ignored] Database lokal pod_mvp.db
+└── devnet_keypair.json     # [git-ignored] Wallet Devnet proyek — RAHASIA
+```
+
+### Teknologi
+
+| Lapisan | Teknologi |
+|---|---|
+| Backend | Python 3.10+ · FastAPI · Uvicorn |
+| Database | SQLite (tanpa server database tambahan) |
+| Blockchain | Solana Devnet via `solders` + `solana` (SPL Memo Program) |
+| Frontend | HTML · Tailwind CSS (CDN) · QRCode.js (CDN) |
+| Auth sesi (MVP) | Signed HttpOnly cookie (HMAC-SHA256) |
+| Testing | `unittest` + FastAPI `TestClient` |
+
+---
+
+## Roadmap Pengembangan
+
+- [x] **Fase 1 — MVP:** PoD Hash, staking kuota harian, mint-on-PoD terkunci, Solana Memo Devnet
+- [x] **Fase 2 — Ekosistem PODPAY:** 5 Pilar, 3 mode (delivery/self pick-up/walk-in), chained hash, 2-step handshake, split 4-way/3-way + halving, dual milestone unlock, PODPAY Scan
+- [x] **Fase 3 — Pintu Masuk & Ruang Kerja:** landing terpadu, pendaftaran akun, sesi cookie, workspace Merchant/Courier/Customer
+- [x] **Fase 4 — Integrasi Delivery Eksternal:** aktivasi GoFood/GrabFood/ShopeeFood per merchant, gating platform aktif, kasir tanpa input menu
+- [ ] **Fase 5 — Produksi:** autentikasi sungguhan (password ter-hash / wallet connect), ledger penebusan voucher, SPL Token asli saat `unlocked`, job unlock berkala
+- [ ] **Fase 6 — Skala & Ekosistem:** webhook/API resmi delivery app, multi-merchant & top-up staking, indexer rekonsiliasi signature simulasi → on-chain, PWA/aplikasi mobile, audit smart contract & mainnet
+
+---
+
+## Keamanan & Catatan Penting Sebelum Publikasi
+
+- **Jangan pernah commit rahasia.** `.gitignore` sudah melindungi
+  `devnet_keypair.json`, semua pola `*keypair*.json`, `data/`, `*.db`,
+  `*.sqlite*`, `.env*`, dan `opencode.json`. Periksa selalu sebelum push:
+
+  ```powershell
+  git status          # tidak boleh ada keypair / DB / file .env / opencode.json
+  git diff --cached   # periksa isi staged file satu per satu
+  ```
+
+- **Rotasi kredensial yang pernah tertulis di file lokal.** File
+  konfigurasi alat lokal (mis. `opencode.json`) dapat berisi API key —
+  file itu di-ignore, tetapi cabut/putar kuncinya bila pernah dibagikan
+  ke siapa pun.
+- **Login demo belum memakai password** dan pilihan akun di form klaim
+  bersifat demo — jangan gunakan apa adanya di produksi. Ganti
+  `PODPAY_SESSION_SECRET` dan aktifkan `PODPAY_COOKIE_SECURE=1` di HTTPS.
+- **PIN aplikasi disimpan apa adanya** sesuai model data MVP (PIN memang
+  rahasia sesaat). Produksi: simpan hanya HMAC/PIN-hash, dan batasi
+  percobaan PIN konfirmasi.
+
+## Dokumentasi Lengkap: BLUEPRINT.md
+
+[`BLUEPRINT.md`](BLUEPRINT.md) adalah dokumen arsitektur kanonik PODPAY:
+lima pilar secara rinci, aturan split & halving, formula chained hash,
+state machine handshake, skema database, tabel rute/API, keputusan
+keamanan, dan roadmap. Apabila README dan BLUEPRINT berbeda, BLUEPRINT
+yang berlaku.
+
+## Kontribusi & Lisensi
+
+Kontribusi dalam bentuk *issue* dan *pull request* dipersilakan —
+sertakan hasil `python -m unittest discover -s tests -v` pada perubahan
+kode. **Lisensi belum dipilih** untuk repositori ini; tambahkan file
+`LICENSE` sebelum publikasi resmi agar status hak pakainya jelas bagi
+kontributor dan pengguna.
+
+---
+
+*PODPAY — "Don't trust promises, verify every delivery."*

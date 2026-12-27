@@ -1,0 +1,367 @@
+"""Skema SQLite PODPAY (upgrade dari PoD Protocol Fase 1).
+
+Database default: ``data/pod_mvp.db`` (path bisa dioverride lewat env
+``POD_DB_PATH`` / parameter ``db_path``).
+
+Upgrade ini menambahkan:
+* tabel ``users`` (merchant/courier/customer) + akun demo ter-seed,
+* kolom rantai & handshake di ``pod_orders`` (``prev_hash``, ``block_number``,
+  ``tx_mode``, ``handshake_status``, ``expires_at``, ``confirmed_at``, ...),
+* peran claim ``merchant``/``protocol`` untuk Dynamic Mint Split.
+
+Database Fase 1 yang sudah ada dimigrasi otomatis (rebuild tabel dengan
+data lama dipertahankan sebagai blok ``hash_version=1``) — lihat
+:func:`_migrate_legacy`.
+"""
+from __future__ import annotations
+
+import os
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_DB_PATH = BASE_DIR / "data" / "pod_mvp.db"
+
+GENESIS_PREV_HASH = "0" * 64
+
+# Merchant demo bawaan (satu toko dulu).
+DEFAULT_MERCHANT = {
+    "nama_toko": "Toko Demo PODPAY",
+    "saldo_staking_idr": 1_000_000,
+    "kuota_harian_idr": 500_000,
+}
+
+# Akun demo siap pakai. Statistik awal customer/courier adalah riwayat demo
+# agar bar progres Dual Milestone langsung terlihat hidup di halaman klaim.
+DEMO_USERS = [
+    {"name": "Toko Demo PODPAY", "handle": "tokodemo", "role": "merchant",
+     "tx_count": 0, "total_spend_idr": 0},
+    {"name": "Andi Kurir", "handle": "kurir_andi", "role": "courier",
+     "tx_count": 3, "total_spend_idr": 0},
+    {"name": "Sari Konsumen", "handle": "sari", "role": "customer",
+     "tx_count": 2, "total_spend_idr": 45_000},
+    {"name": "Budi Konsumen", "handle": "budi", "role": "customer",
+     "tx_count": 0, "total_spend_idr": 0},
+    {"name": "Rina Kurir", "handle": "kurir_rina", "role": "courier",
+     "tx_count": 0, "total_spend_idr": 0},
+]
+
+_POD_ORDERS_COLUMNS = """
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    merchant_id    INTEGER NOT NULL REFERENCES merchants(id),
+    tx_mode        TEXT    NOT NULL DEFAULT 'DELIVERY_APP'
+                           CHECK (tx_mode IN ('DELIVERY_APP', 'APP_SELF_PICKUP', 'DIRECT_WALKIN')),
+    platform       TEXT    NOT NULL CHECK (platform IN ('GoFood', 'GrabFood', 'ShopeeFood', 'PODPAY_WALKIN')),
+    order_id       TEXT    NOT NULL,
+    pickup_pin     TEXT    NOT NULL,
+    amount_idr     INTEGER NOT NULL CHECK (amount_idr > 0),
+    order_note     TEXT,
+    block_number   INTEGER NOT NULL DEFAULT 0 UNIQUE,
+    prev_hash      TEXT    NOT NULL DEFAULT '',
+    pod_hash       TEXT    NOT NULL UNIQUE,
+    hash_version   INTEGER NOT NULL DEFAULT 2,
+    handshake_status TEXT  NOT NULL DEFAULT 'AWAITING_HANDSHAKE'
+                           CHECK (handshake_status IN ('AWAITING_HANDSHAKE', 'CONFIRMED_MINTED', 'EXPIRED')),
+    expires_at     TEXT,
+    confirmed_at   TEXT,
+    customer_user_id INTEGER REFERENCES users(id),
+    courier_user_id  INTEGER REFERENCES users(id),
+    solana_tx_sig  TEXT,
+    solana_mode    TEXT,
+    created_at     TEXT    NOT NULL,
+    UNIQUE (platform, order_id, pickup_pin)
+"""
+
+_CLAIMS_COLUMNS = """
+    id                        INTEGER PRIMARY KEY AUTOINCREMENT,
+    pod_order_id              INTEGER NOT NULL REFERENCES pod_orders(id) ON DELETE CASCADE,
+    claim_code                TEXT    UNIQUE,
+    role                      TEXT    NOT NULL CHECK (role IN ('customer', 'courier', 'merchant', 'protocol')),
+    user_id                   INTEGER REFERENCES users(id),
+    token_amount              INTEGER NOT NULL CHECK (token_amount > 0),
+    status                    TEXT    NOT NULL DEFAULT 'locked'
+                                     CHECK (status IN ('locked', 'unlocked')),
+    unlock_requirement        TEXT    NOT NULL,
+    recipient_name_or_wallet  TEXT,
+    claimed_at                TEXT,
+    created_at                TEXT    NOT NULL
+"""
+
+INTEGRATION_TABLE_DDL = """
+CREATE TABLE IF NOT EXISTS merchant_integrations (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    merchant_id         INTEGER NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+    platform            TEXT    NOT NULL CHECK (platform IN ('GOFOOD', 'GRABFOOD', 'SHOPEEFOOD')),
+    outlet_id_or_name   TEXT,
+    is_active           INTEGER NOT NULL DEFAULT 0 CHECK (is_active IN (0, 1)),
+    connected_at        TEXT,
+    UNIQUE (merchant_id, platform)
+);
+"""
+
+USER_TABLE_DDL = """
+CREATE TABLE IF NOT EXISTS users (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    name             TEXT    NOT NULL,
+    handle           TEXT    NOT NULL UNIQUE,
+    role             TEXT    NOT NULL CHECK (role IN ('merchant', 'courier', 'customer')),
+    wallet_devnet    TEXT,
+    tx_count         INTEGER NOT NULL DEFAULT 0 CHECK (tx_count >= 0),
+    total_spend_idr  INTEGER NOT NULL DEFAULT 0 CHECK (total_spend_idr >= 0),
+    created_at       TEXT    NOT NULL
+);
+"""
+
+INDEX_DDL = """
+CREATE INDEX IF NOT EXISTS idx_pod_orders_merchant_created
+    ON pod_orders (merchant_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_claims_pod_order ON claims (pod_order_id);
+"""
+
+# Indeks ini hanya dibuat setelah migrasi (kolom user_id belum tentu ada
+# pada DB Fase 1), lihat init_db.
+USER_INDEX_DDL = "CREATE INDEX IF NOT EXISTS idx_claims_user ON claims (user_id)"
+
+
+def _schema_sql() -> str:
+    return (
+        USER_TABLE_DDL
+        + """
+CREATE TABLE IF NOT EXISTS merchants (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    nama_toko           TEXT    NOT NULL,
+    saldo_staking_idr   INTEGER NOT NULL DEFAULT 0 CHECK (saldo_staking_idr >= 0),
+    kuota_harian_idr    INTEGER NOT NULL DEFAULT 0 CHECK (kuota_harian_idr >= 0),
+    kuota_terpakai_idr  INTEGER NOT NULL DEFAULT 0 CHECK (kuota_terpakai_idr >= 0),
+    kuota_date          TEXT,
+    user_id             INTEGER REFERENCES users(id),
+    created_at          TEXT    NOT NULL
+);
+"""
+        + f"CREATE TABLE IF NOT EXISTS pod_orders ({_POD_ORDERS_COLUMNS});\n"
+        + f"CREATE TABLE IF NOT EXISTS claims ({_CLAIMS_COLUMNS});\n"
+        + INTEGRATION_TABLE_DDL
+        + INDEX_DDL
+    )
+
+
+SCHEMA = _schema_sql()
+
+
+def utcnow_iso() -> str:
+    """Timestamp ISO-8601 UTC tanpa mikrodetik, mis. 2026-12-26T10:00:00+00:00."""
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def today_utc() -> str:
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def default_db_path() -> Path:
+    env = os.getenv("POD_DB_PATH")
+    return Path(env) if env else DEFAULT_DB_PATH
+
+
+def connect(db_path: str | Path | None = None) -> sqlite3.Connection:
+    path = Path(db_path) if db_path is not None else default_db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=10, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def _demo_wallet() -> str:
+    """Alamat Devnet demo (pubkey acak; secret dibuang — demo saja)."""
+    try:
+        from solders.keypair import Keypair
+
+        return str(Keypair().pubkey())
+    except Exception:  # pragma: no cover
+        return "PODPAYdemoWallet1111111111111111111111111"
+
+
+def _table_sql(conn: sqlite3.Connection, table: str) -> str:
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)
+    ).fetchone()
+    return (row[0] or "") if row else ""
+
+
+def _column_names(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _migrate_legacy(conn: sqlite3.Connection) -> None:
+    """Rebuild pod_orders/claims lama menjadi skema PODPAY bila terdeteksi.
+
+    Baris lama dipertahankan apa adanya sebagai blok ``hash_version=1``
+    (formula hash Fase 1) dengan status ``CONFIRMED_MINTED``, lalu dijahit
+    ke rantai berurutan berdasarkan ``id`` lama. Aman dipanggil berulang:
+    hanya berjalan bila skema lama (tanpa PODPAY_WALKIN/merchant) terdeteksi.
+    """
+    orders_sql = _table_sql(conn, "pod_orders")
+    claims_sql = _table_sql(conn, "claims")
+    if not orders_sql:
+        return
+    if "PODPAY_WALKIN" in orders_sql and "'merchant'" in claims_sql:
+        return  # sudah skema baru
+
+    old_orders = [dict(r) for r in conn.execute("SELECT * FROM pod_orders ORDER BY id").fetchall()]
+    old_claims = [dict(r) for r in conn.execute("SELECT * FROM claims ORDER BY id").fetchall()]
+
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute("DROP TABLE IF EXISTS pod_orders_new")
+        conn.execute("DROP TABLE IF EXISTS claims_new")
+        conn.execute(f"CREATE TABLE pod_orders_new ({_POD_ORDERS_COLUMNS})")
+        conn.execute(f"CREATE TABLE claims_new ({_CLAIMS_COLUMNS})")
+
+        prev_hash = GENESIS_PREV_HASH
+        for idx, o in enumerate(old_orders, start=1):
+            conn.execute(
+                """
+                INSERT INTO pod_orders_new
+                    (id, merchant_id, tx_mode, platform, order_id, pickup_pin,
+                     amount_idr, block_number, prev_hash, pod_hash, hash_version,
+                     handshake_status, expires_at, confirmed_at, customer_user_id,
+                     courier_user_id, solana_tx_sig, solana_mode, created_at)
+                VALUES (?, ?, 'DELIVERY_APP', ?, ?, ?, ?, ?, ?, ?, 1,
+                        'CONFIRMED_MINTED', ?, ?, NULL, NULL, ?, ?, ?)
+                """,
+                (
+                    o["id"], o["merchant_id"], o["platform"], o["order_id"], o["pickup_pin"],
+                    o["amount_idr"], idx, prev_hash, o["pod_hash"],
+                    o["created_at"], o["created_at"],
+                    o.get("solana_tx_sig"), o.get("solana_mode"), o["created_at"],
+                ),
+            )
+            prev_hash = o["pod_hash"]
+
+        for c in old_claims:
+            conn.execute(
+                """
+                INSERT INTO claims_new
+                    (id, pod_order_id, claim_code, role, user_id, token_amount,
+                     status, unlock_requirement, recipient_name_or_wallet,
+                     claimed_at, created_at)
+                VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    c["id"], c["pod_order_id"], c.get("claim_code"), c["role"],
+                    c["token_amount"], c["status"], c["unlock_requirement"],
+                    c.get("recipient_name_or_wallet"), c.get("claimed_at"), c["created_at"],
+                ),
+            )
+
+        conn.execute("DROP TABLE claims")
+        conn.execute("DROP TABLE pod_orders")
+        conn.execute("ALTER TABLE pod_orders_new RENAME TO pod_orders")
+        conn.execute("ALTER TABLE claims_new RENAME TO claims")
+        conn.executescript(INDEX_DDL)
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+
+def _ensure_merchant_user_column(conn: sqlite3.Connection) -> None:
+    if "user_id" not in _column_names(conn, "merchants"):
+        conn.execute("ALTER TABLE merchants ADD COLUMN user_id INTEGER REFERENCES users(id)")
+
+
+def _ensure_order_note_column(conn: sqlite3.Connection) -> None:
+    if "order_note" not in _column_names(conn, "pod_orders"):
+        conn.execute("ALTER TABLE pod_orders ADD COLUMN order_note TEXT")
+
+
+# Outlet demo untuk merchant bawaan (id=1) agar kasir demo langsung bisa
+# bertransaksi delivery. Merchant yang mendaftar sendiri mulai dari nol
+# (semua platform nonaktif) dan mengaktifkannya dari kartu Integrasi.
+DEMO_INTEGRATIONS = [
+    ("GOFOOD", "Toko Demo PODPAY (GoFood)"),
+    ("GRABFOOD", "Toko Demo PODPAY (GrabFood)"),
+    ("SHOPEEFOOD", "Toko Demo PODPAY (ShopeeFood)"),
+]
+
+
+def _seed_demo_integrations(conn: sqlite3.Connection) -> None:
+    merchant = conn.execute("SELECT id FROM merchants WHERE id = 1").fetchone()
+    if merchant is None:
+        return
+    count = conn.execute(
+        "SELECT COUNT(*) FROM merchant_integrations WHERE merchant_id = 1"
+    ).fetchone()[0]
+    if count > 0:
+        return
+    now = utcnow_iso()
+    for platform, outlet in DEMO_INTEGRATIONS:
+        conn.execute(
+            """
+            INSERT INTO merchant_integrations
+                (merchant_id, platform, outlet_id_or_name, is_active, connected_at)
+            VALUES (1, ?, ?, 1, ?)
+            """,
+            (platform, outlet, now),
+        )
+
+
+def _seed_demo_users(conn: sqlite3.Connection) -> None:
+    count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    if count > 0:
+        return
+    now = utcnow_iso()
+    for u in DEMO_USERS:
+        conn.execute(
+            """
+            INSERT INTO users (name, handle, role, wallet_devnet, tx_count,
+                               total_spend_idr, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (u["name"], u["handle"], u["role"], _demo_wallet(),
+             u["tx_count"], u["total_spend_idr"], now),
+        )
+
+
+def init_db(db_path: str | Path | None = None) -> Path:
+    """Buat tabel bila belum ada, migrasi bila perlu, seed merchant & akun demo."""
+    path = Path(db_path) if db_path is not None else default_db_path()
+    conn = connect(path)
+    try:
+        conn.executescript(SCHEMA)
+        _migrate_legacy(conn)
+        _ensure_merchant_user_column(conn)
+        _ensure_order_note_column(conn)
+        if "user_id" in _column_names(conn, "claims"):
+            conn.execute(USER_INDEX_DDL)
+
+        if conn.execute("SELECT COUNT(*) FROM merchants").fetchone()[0] == 0:
+            conn.execute(
+                """
+                INSERT INTO merchants
+                    (nama_toko, saldo_staking_idr, kuota_harian_idr,
+                     kuota_terpakai_idr, kuota_date, created_at)
+                VALUES (?, ?, ?, 0, ?, ?)
+                """,
+                (
+                    DEFAULT_MERCHANT["nama_toko"],
+                    DEFAULT_MERCHANT["saldo_staking_idr"],
+                    DEFAULT_MERCHANT["kuota_harian_idr"],
+                    today_utc(),
+                    utcnow_iso(),
+                ),
+            )
+
+        _seed_demo_users(conn)
+
+        # Kaitkan toko demo (id=1) ke akun merchant demo bila belum terhubung.
+        demo = conn.execute("SELECT id FROM users WHERE handle = 'tokodemo'").fetchone()
+        if demo is not None:
+            conn.execute(
+                "UPDATE merchants SET user_id = ? WHERE id = 1 AND user_id IS NULL",
+                (demo[0],),
+            )
+
+        _seed_demo_integrations(conn)
+    finally:
+        conn.close()
+    return path

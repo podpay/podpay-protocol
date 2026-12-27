@@ -1,0 +1,848 @@
+"""PODPAY — Proof-of-Delivery Value System (FastAPI, port 49001).
+
+Jalankan: ``python app.py``  ->  http://127.0.0.1:49001
+
+Struktur pintu masuk & ruang kerja:
+  GET  /                       Halaman Depan terpadu (profil, 5 Pilar, statistik
+                               live, tab login demo per peran, form Daftar Akun Baru)
+  POST /register · POST /login · POST|GET /logout
+                               Sesi via signed HttpOnly cookie (HMAC-SHA256)
+  GET  /merchant               Ruang Kerja Toko   (guard: role merchant)
+  GET  /courier                Ruang Kerja Kurir  (guard: role courier)
+  GET  /customer               Ruang Kerja Konsumen (guard: role customer)
+  POST /orders                 Tahap 1 handshake (khusus sesi merchant, profilnya sendiri)
+  POST /courier/confirm        Konfirmasi kurir di workspace (sesi courier)
+  POST /customer/confirm       Konfirmasi konsumen di workspace (sesi customer)
+  GET  /claim/{claim_code}     Halaman klaim QR — mengenali sesi yang sedang login
+  POST /claim/{claim_code}     Konfirmasi handshake via halaman klaim
+  GET  /explorer               PODPAY Scan (publik, tanpa login)
+API JSON:
+  GET  /health · GET /api/me · POST /api/register · POST /api/login
+  POST /api/orders · POST /api/claims/{code}/confirm · GET /api/claims/{code}
+  GET  /api/users[/{id}] · GET /api/merchants/{id} · GET /api/explorer
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import time
+from pathlib import Path
+
+from fastapi import FastAPI, Form, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
+
+from pod_core import pod_service
+from pod_core.database import default_db_path, init_db
+from pod_core.pod_service import (
+    AlreadyClaimedError,
+    ClaimNotFoundError,
+    DuplicatePoDError,
+    HandshakeExpiredError,
+    MerchantNotFoundError,
+    PlatformNotActiveError,
+    QuotaExceededError,
+    UserNotFoundError,
+    UsernameTakenError,
+    ValidationError,
+)
+from pod_core.solana_client import SolanaProofClient
+
+TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+
+SESSION_COOKIE = "podpay_session"
+SESSION_TTL_SECONDS = 7 * 24 * 3600
+WORKSPACE_BY_ROLE = {
+    "merchant": "/merchant",
+    "courier": "/courier",
+    "customer": "/customer",
+}
+
+
+class OrderIn(BaseModel):
+    tx_mode: str = "DELIVERY_APP"
+    platform: str | None = None
+    order_id: str | None = None
+    pickup_pin: str | None = None
+    amount_idr: int
+    order_note: str | None = None
+    merchant_id: int = 1
+
+
+class IntegrationIn(BaseModel):
+    platform: str
+    outlet_id_or_name: str = ""
+    is_active: bool = True
+    merchant_id: int | None = None
+
+
+class ConfirmIn(BaseModel):
+    user_id: int
+    confirmation_pin: str
+
+
+class RegisterIn(BaseModel):
+    full_name: str
+    username_or_phone: str
+    role: str
+    shop_name: str | None = None
+
+
+class LoginIn(BaseModel):
+    user_id: int
+
+
+def format_idr(value) -> str:
+    """250000 -> '250.000' (format rupiah Indonesia)."""
+    try:
+        return f"{int(value):,}".replace(",", ".")
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _error_status(exc: Exception) -> int:
+    if isinstance(exc, HandshakeExpiredError):
+        return 410
+    if isinstance(exc, (DuplicatePoDError, AlreadyClaimedError, UsernameTakenError)):
+        return 409
+    if isinstance(exc, (ClaimNotFoundError, MerchantNotFoundError, UserNotFoundError)):
+        return 404
+    return 400
+
+
+def _b64encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _b64decode(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI:
+    """Factory aplikasi — ``db_path``, ``solana_client``, ``session_secret`` bisa diinjeksi."""
+    resolved_db = Path(db_path) if db_path is not None else default_db_path()
+    init_db(resolved_db)
+    client = solana_client or SolanaProofClient()
+    secret = (
+        session_secret
+        or os.getenv("PODPAY_SESSION_SECRET")
+        or "podpay-dev-secret-ganti-di-produksi"
+    ).encode("utf-8")
+
+    app = FastAPI(title="PODPAY", version="0.3.0")
+    app.state.db_path = resolved_db
+    app.state.solana_client = client
+
+    templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+    templates.env.filters["idr"] = format_idr
+
+    # ------------------------------------------------------------------
+    # Sesi: signed HttpOnly cookie (HMAC-SHA256 atas payload JSON)
+    # ------------------------------------------------------------------
+    def make_session_value(user: dict) -> str:
+        now = int(time.time())
+        payload = _b64encode(json.dumps(
+            {"uid": user["id"], "role": user["role"], "handle": user["handle"],
+             "iat": now, "exp": now + SESSION_TTL_SECONDS},
+            separators=(",", ":"), sort_keys=True,
+        ).encode("utf-8"))
+        sig = _b64encode(hmac.new(secret, payload.encode("ascii"), hashlib.sha256).digest())
+        return f"{payload}.{sig}"
+
+    def read_session_user(request: Request):
+        """User terverifikasi dari cookie sesi, atau None (anonim/rusak/expired)."""
+        raw = request.cookies.get(SESSION_COOKIE)
+        if not raw or "." not in raw:
+            return None
+        payload_b64, sig = raw.rsplit(".", 1)
+        expected = _b64encode(
+            hmac.new(secret, payload_b64.encode("ascii"), hashlib.sha256).digest()
+        )
+        if not hmac.compare_digest(sig, expected):
+            return None
+        try:
+            payload = json.loads(_b64decode(payload_b64).decode("utf-8"))
+        except Exception:
+            return None
+        if int(payload.get("exp", 0)) <= int(time.time()):
+            return None
+        try:
+            user = pod_service.get_user(resolved_db, int(payload["uid"]))
+        except (UserNotFoundError, KeyError, TypeError, ValueError):
+            return None
+        if user["role"] != payload.get("role"):
+            return None
+        return user
+
+    def set_session_cookie(response, user: dict) -> None:
+        response.set_cookie(
+            SESSION_COOKIE,
+            make_session_value(user),
+            max_age=SESSION_TTL_SECONDS,
+            httponly=True,
+            samesite="lax",
+            path="/",
+            secure=os.getenv("PODPAY_COOKIE_SECURE") == "1",
+        )
+
+    def current_user(request: Request):
+        if not hasattr(request.state, "podpay_user"):
+            request.state.podpay_user = read_session_user(request)
+        return request.state.podpay_user
+
+    def guard_role(request: Request, role: str):
+        """(user, None) bila boleh; (None, response) bila harus dialihkan/ditolak."""
+        user = current_user(request)
+        workspace = WORKSPACE_BY_ROLE[role]
+        if user is None:
+            return None, RedirectResponse(f"/?next={workspace}", status_code=303)
+        if user["role"] != role:
+            return None, templates.TemplateResponse(
+                request, "forbidden.html",
+                {"request": request, "current_user": user, "required_role": role},
+                status_code=403,
+            )
+        return user, None
+
+    # ------------------------------------------------------------------
+    # Konteks bersama
+    # ------------------------------------------------------------------
+    def chain_stats():
+        blocks = pod_service.list_explorer_blocks(resolved_db, limit=1000)
+        return {
+            "total": len(blocks),
+            "confirmed": sum(1 for b in blocks if b["handshake_status"] == "CONFIRMED_MINTED"),
+            "awaiting": sum(1 for b in blocks if b["handshake_status"] == "AWAITING_HANDSHAKE"),
+            "expired": sum(1 for b in blocks if b["handshake_status"] == "EXPIRED"),
+            "total_minted": sum(
+                c["token_amount"] for b in blocks for c in b.get("claims", [])
+                if b["handshake_status"] == "CONFIRMED_MINTED"
+            ),
+        }, blocks
+
+    def home_context(request: Request, *, error=None, success=None, form=None, active_tab="masuk"):
+        stats, _blocks = chain_stats()
+        return {
+            "request": request,
+            "current_user": current_user(request),
+            "stats": stats,
+            "chain": pod_service.verify_chain(resolved_db),
+            "demo_users": {
+                role: pod_service.list_users(resolved_db, role=role)
+                for role in ("merchant", "courier", "customer")
+            },
+            "user_count": len(pod_service.list_users(resolved_db)),
+            "error": error,
+            "success": success,
+            "form": form or {},
+            "active_tab": active_tab,
+            "next_url": request.query_params.get("next", ""),
+        }
+
+    def merchant_context(request: Request, merchant: dict, *, result=None, error=None, form=None, success=None):
+        if result:
+            result = dict(result)
+            for key in ("customer_claim", "courier_claim"):
+                claim = result.get(key)
+                if claim:
+                    result[f"{key}_url"] = str(
+                        request.url_for("claim_page", claim_code=claim["claim_code"])
+                    )
+        user = current_user(request)
+        return {
+            "request": request,
+            "current_user": user,
+            "merchant": merchant,
+            "merchant_user": user,
+            "merchant_balance": (
+                pod_service.user_token_summary(resolved_db, user["id"]) if user else None
+            ),
+            "integrations": pod_service.list_integrations(resolved_db, merchant["id"]),
+            "active_platforms": [
+                i["platform_name"]
+                for i in pod_service.list_integrations(resolved_db, merchant["id"])
+                if i["is_active"]
+            ],
+            "today_orders": pod_service.list_today_orders(resolved_db, merchant["id"]),
+            "result": result,
+            "error": error,
+            "success": success,
+            "form": form or {},
+        }
+
+    def courier_context(request: Request, *, error=None, success=None):
+        user = current_user(request)
+        return {
+            "request": request,
+            "current_user": user,
+            "summary": pod_service.user_token_summary(resolved_db, user["id"]),
+            "progress": pod_service.milestone_progress(user),
+            "history": pod_service.list_user_claims(resolved_db, user["id"], role="courier"),
+            "error": error,
+            "success": success,
+        }
+
+    def customer_context(request: Request, *, error=None, success=None):
+        user = current_user(request)
+        return {
+            "request": request,
+            "current_user": user,
+            "summary": pod_service.user_token_summary(resolved_db, user["id"]),
+            "progress": pod_service.milestone_progress(user),
+            "history": pod_service.list_user_claims(resolved_db, user["id"], role="customer"),
+            "vouchers": pod_service.VOUCHER_CATALOG,
+            "error": error,
+            "success": success,
+        }
+
+    def claim_context(request: Request, claim_code: str, *, user_id=None, error=None, success=None):
+        data = pod_service.claim_page_data(resolved_db, claim_code, user_id=user_id)
+        return {
+            "request": request,
+            **data,
+            "current_user": current_user(request),
+            "error": error,
+            "success": success,
+        }
+
+    def order_result_json(request: Request, result: dict) -> dict:
+        payload = dict(result)
+        for key in ("customer_claim", "courier_claim"):
+            claim = result.get(key)
+            if claim:
+                payload[key] = {
+                    **claim,
+                    "claim_url": str(
+                        request.url_for("claim_page", claim_code=claim["claim_code"])
+                    ),
+                }
+        return payload
+
+    def home_error(request: Request, exc: Exception, form=None):
+        return templates.TemplateResponse(
+            request, "home.html",
+            home_context(request, error=str(exc), form=form or {}, active_tab="daftar"),
+            status_code=_error_status(exc),
+        )
+
+    # ------------------------------------------------------------------
+    # Halaman Depan + autentikasi
+    # ------------------------------------------------------------------
+    @app.get("/", name="home")
+    def home(request: Request):
+        return templates.TemplateResponse(request, "home.html", home_context(request))
+
+    @app.post("/register", name="register")
+    def register_form(
+        request: Request,
+        full_name: str = Form(...),
+        username_or_phone: str = Form(...),
+        role: str = Form(...),
+        shop_name: str = Form(""),
+    ):
+        form_values = {"full_name": full_name, "username_or_phone": username_or_phone,
+                       "role": role, "shop_name": shop_name}
+        try:
+            outcome = pod_service.register_user(
+                resolved_db, full_name=full_name,
+                username_or_phone=username_or_phone, role=role,
+                shop_name=shop_name or None,
+            )
+        except (ValidationError, UsernameTakenError) as exc:
+            return home_error(request, exc, form=form_values)
+        response = RedirectResponse(WORKSPACE_BY_ROLE[outcome["user"]["role"]], status_code=303)
+        set_session_cookie(response, outcome["user"])
+        return response
+
+    @app.post("/login", name="login")
+    def login_form(request: Request, user_id: int = Form(...), next: str = Form("")):
+        try:
+            user = pod_service.get_user(resolved_db, user_id)
+        except UserNotFoundError as exc:
+            return templates.TemplateResponse(
+                request, "home.html",
+                home_context(request, error=str(exc)), status_code=404,
+            )
+        workspace = WORKSPACE_BY_ROLE[user["role"]]
+        target = next if next == workspace else workspace
+        response = RedirectResponse(target, status_code=303)
+        set_session_cookie(response, user)
+        return response
+
+    @app.api_route("/logout", methods=["GET", "POST"], name="logout")
+    def logout(request: Request):
+        response = RedirectResponse("/", status_code=303)
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return response
+
+    # ------------------------------------------------------------------
+    # Ruang Kerja Toko (/merchant) — guard: merchant
+    # ------------------------------------------------------------------
+    @app.get("/merchant", name="merchant_workspace")
+    def merchant_workspace(request: Request):
+        user, blocked = guard_role(request, "merchant")
+        if blocked is not None:
+            return blocked
+        merchant = pod_service.get_merchant_for_user(resolved_db, user["id"])
+        if merchant is None:
+            return templates.TemplateResponse(
+                request, "home.html",
+                home_context(request, error="Akun merchant ini belum memiliki profil toko. Daftar ulang sebagai Merchant."),
+                status_code=400,
+            )
+        return templates.TemplateResponse(
+            request, "merchant.html", merchant_context(request, merchant)
+        )
+
+    @app.post("/orders", name="create_order")
+    def create_order_from_form(
+        request: Request,
+        merchant_id: int = Form(1),
+        tx_mode: str = Form("DELIVERY_APP"),
+        platform: str = Form(""),
+        order_id: str = Form(""),
+        pickup_pin: str = Form(""),
+        order_note: str = Form(""),
+        amount_idr: str = Form(...),
+    ):
+        user, blocked = guard_role(request, "merchant")
+        if blocked is not None:
+            return blocked
+        own_merchant = pod_service.get_merchant_for_user(resolved_db, user["id"])
+        if own_merchant is None:
+            return templates.TemplateResponse(
+                request, "home.html",
+                home_context(request, error="Akun merchant ini belum memiliki profil toko."),
+                status_code=400,
+            )
+        # Merchant selalu bertransaksi atas profilnya sendiri.
+        merchant_id = own_merchant["id"]
+        form_values = {
+            "tx_mode": tx_mode, "platform": platform,
+            "order_id": order_id, "pickup_pin": pickup_pin,
+            "order_note": order_note, "amount_idr": amount_idr,
+        }
+        try:
+            try:
+                amount_value = int(str(amount_idr).strip())
+            except (TypeError, ValueError):
+                amount_value = amount_idr
+            result = pod_service.create_pod(
+                resolved_db,
+                merchant_id=merchant_id,
+                tx_mode=tx_mode,
+                platform=platform or None,
+                order_id=order_id or None,
+                pickup_pin=pickup_pin or None,
+                amount_idr=amount_value,
+                order_note=order_note or None,
+                solana_client=client,
+            )
+        except (DuplicatePoDError, QuotaExceededError, ValidationError, MerchantNotFoundError) as exc:
+            return templates.TemplateResponse(
+                request, "merchant.html",
+                merchant_context(request, own_merchant, error=str(exc), form=form_values),
+                status_code=_error_status(exc),
+            )
+        return templates.TemplateResponse(
+            request, "merchant.html",
+            merchant_context(request, own_merchant, result=result),
+        )
+
+    @app.post("/merchant/integrations", name="merchant_integration_form")
+    def merchant_integration_form(
+        request: Request,
+        platform: str = Form(...),
+        outlet_id_or_name: str = Form(""),
+        is_active: str = Form(""),
+    ):
+        user, blocked = guard_role(request, "merchant")
+        if blocked is not None:
+            return blocked
+        own_merchant = pod_service.get_merchant_for_user(resolved_db, user["id"])
+        if own_merchant is None:
+            return templates.TemplateResponse(
+                request, "home.html",
+                home_context(request, error="Akun merchant ini belum memiliki profil toko."),
+                status_code=400,
+            )
+        active = is_active not in ("", "0", "false", "False")
+        try:
+            saved = pod_service.upsert_integration(
+                resolved_db, merchant_id=own_merchant["id"], platform=platform,
+                outlet_id_or_name=outlet_id_or_name, is_active=active,
+            )
+        except (ValidationError, MerchantNotFoundError) as exc:
+            return templates.TemplateResponse(
+                request, "merchant.html",
+                merchant_context(request, own_merchant, error=str(exc)),
+                status_code=_error_status(exc),
+            )
+        success = (
+            f"{saved['platform_name']} {'diaktifkan' if saved['is_active'] else 'dinonaktifkan'}"
+            f" untuk {own_merchant['nama_toko']}"
+            + (f" (outlet: {saved['outlet_id_or_name']})." if saved["outlet_id_or_name"] else ".")
+        )
+        return templates.TemplateResponse(
+            request, "merchant.html",
+            merchant_context(request, own_merchant, success=success),
+        )
+
+    # ------------------------------------------------------------------
+    # Ruang Kerja Kurir (/courier) — guard: courier
+    # ------------------------------------------------------------------
+    @app.get("/courier", name="courier_workspace")
+    def courier_workspace(request: Request):
+        _user, blocked = guard_role(request, "courier")
+        if blocked is not None:
+            return blocked
+        return templates.TemplateResponse(request, "courier.html", courier_context(request))
+
+    @app.post("/courier/confirm", name="courier_confirm")
+    def courier_confirm(
+        request: Request,
+        claim_code: str = Form(...),
+        confirmation_pin: str = Form(...),
+    ):
+        user, blocked = guard_role(request, "courier")
+        if blocked is not None:
+            return blocked
+        try:
+            outcome = pod_service.confirm_claim(
+                resolved_db, claim_code.strip(),
+                user_id=user["id"], confirmation_pin=confirmation_pin,
+                solana_client=client,
+            )
+        except ClaimNotFoundError as exc:
+            return templates.TemplateResponse(
+                request, "courier.html",
+                courier_context(request, error=str(exc)), status_code=404,
+            )
+        except (AlreadyClaimedError, ValidationError, HandshakeExpiredError, UserNotFoundError) as exc:
+            return templates.TemplateResponse(
+                request, "courier.html",
+                courier_context(request, error=str(exc)), status_code=_error_status(exc),
+            )
+        claim = outcome["claim"]
+        success = (
+            f"Pengantaran terkonfirmasi: {claim['token_amount']} POD (bagian Kurir 30%) "
+            f"tercatat ke @{user['handle']}."
+            + (" Blok CONFIRMED_MINTED." if outcome["minted"] else " Menunggu konfirmasi Konsumen untuk minting.")
+        )
+        return templates.TemplateResponse(
+            request, "courier.html", courier_context(request, success=success)
+        )
+
+    # ------------------------------------------------------------------
+    # Ruang Kerja Konsumen (/customer) — guard: customer
+    # ------------------------------------------------------------------
+    @app.get("/customer", name="customer_workspace")
+    def customer_workspace(request: Request):
+        _user, blocked = guard_role(request, "customer")
+        if blocked is not None:
+            return blocked
+        return templates.TemplateResponse(request, "customer.html", customer_context(request))
+
+    @app.post("/customer/confirm", name="customer_confirm")
+    def customer_confirm(
+        request: Request,
+        claim_code: str = Form(...),
+        confirmation_pin: str = Form(...),
+    ):
+        user, blocked = guard_role(request, "customer")
+        if blocked is not None:
+            return blocked
+        try:
+            outcome = pod_service.confirm_claim(
+                resolved_db, claim_code.strip(),
+                user_id=user["id"], confirmation_pin=confirmation_pin,
+                solana_client=client,
+            )
+        except ClaimNotFoundError as exc:
+            return templates.TemplateResponse(
+                request, "customer.html",
+                customer_context(request, error=str(exc)), status_code=404,
+            )
+        except (AlreadyClaimedError, ValidationError, HandshakeExpiredError, UserNotFoundError) as exc:
+            return templates.TemplateResponse(
+                request, "customer.html",
+                customer_context(request, error=str(exc)), status_code=_error_status(exc),
+            )
+        claim = outcome["claim"]
+        success = (
+            f"Handshake Langkah ke-2 selesai: {claim['token_amount']} POD (bagian Konsumen) "
+            f"tercatat ke @{user['handle']} dan bukti dicatat ke Solana Devnet. "
+            f"Token tetap TERKUNCI sampai Dual Milestone terpenuhi."
+        )
+        return templates.TemplateResponse(
+            request, "customer.html", customer_context(request, success=success)
+        )
+
+    # ------------------------------------------------------------------
+    # Halaman Klaim QR (publik; mengenali sesi login)
+    # ------------------------------------------------------------------
+    @app.get("/claim/{claim_code}", name="claim_page")
+    def claim_page(request: Request, claim_code: str):
+        session_user = current_user(request)
+        try:
+            # Kenali sesi dulu: bila role sesi cocok dengan claim, akun sesi
+            # dipilih otomatis oleh claim_page_data.
+            probe = pod_service.get_claim(resolved_db, claim_code)
+            preselect = session_user["id"] if (
+                session_user and session_user["role"] == probe["role"]
+            ) else None
+            ctx = claim_context(request, claim_code, user_id=preselect)
+        except ClaimNotFoundError:
+            return templates.TemplateResponse(
+                request, "claim.html",
+                {"request": request, "not_found": True, "claim_code": claim_code,
+                 "current_user": session_user},
+                status_code=404,
+            )
+        return templates.TemplateResponse(request, "claim.html", ctx)
+
+    @app.post("/claim/{claim_code}", name="claim_submit")
+    def claim_submit(
+        request: Request,
+        claim_code: str,
+        user_id: int = Form(...),
+        confirmation_pin: str = Form(...),
+    ):
+        try:
+            outcome = pod_service.confirm_claim(
+                resolved_db, claim_code,
+                user_id=user_id, confirmation_pin=confirmation_pin,
+                solana_client=client,
+            )
+        except ClaimNotFoundError:
+            return templates.TemplateResponse(
+                request, "claim.html",
+                {"request": request, "not_found": True, "claim_code": claim_code,
+                 "current_user": current_user(request)},
+                status_code=404,
+            )
+        except (AlreadyClaimedError, ValidationError, HandshakeExpiredError, UserNotFoundError) as exc:
+            try:
+                ctx = claim_context(request, claim_code, user_id=user_id, error=str(exc))
+            except ClaimNotFoundError:
+                ctx = {"request": request, "not_found": True, "claim_code": claim_code,
+                       "current_user": current_user(request)}
+                return templates.TemplateResponse(request, "claim.html", ctx, status_code=404)
+            return templates.TemplateResponse(
+                request, "claim.html", ctx, status_code=_error_status(exc)
+            )
+
+        claim = outcome["claim"]
+        user = outcome["user"]
+        if outcome["minted"]:
+            success = (
+                f"Handshake langkah ke-2 berhasil: status CONFIRMED_MINTED. "
+                f"{claim['token_amount']} PoD tercatat ke {user['name']} (@{user['handle']}) "
+                f"dan bukti dicatat ke Solana Devnet. Token tetap TERKUNCI sampai "
+                f"Dual Milestone terpenuhi: {claim['unlock_requirement']}."
+            )
+        elif claim["role"] == "courier":
+            success = (
+                f"Klaim kurir tercatat ke {user['name']} (@{user['handle']}). "
+                f"Minting menunggu konfirmasi Konsumen (status masih AWAITING_HANDSHAKE)."
+            )
+        else:
+            success = f"Klaim tercatat ke {user['name']} (@{user['handle']})."
+        return templates.TemplateResponse(
+            request, "claim.html",
+            claim_context(request, claim_code, user_id=user["id"], success=success),
+        )
+
+    # ------------------------------------------------------------------
+    # PODPAY Scan (publik)
+    # ------------------------------------------------------------------
+    @app.get("/explorer", name="explorer")
+    def explorer_page(request: Request):
+        stats, blocks = chain_stats()
+        blocks = blocks[:100]
+        chain = pod_service.verify_chain(resolved_db)
+        return templates.TemplateResponse(
+            request, "explorer.html",
+            {"request": request, "blocks": blocks, "stats": stats, "chain": chain,
+             "current_user": current_user(request)},
+        )
+
+    # ------------------------------------------------------------------
+    # API JSON
+    # ------------------------------------------------------------------
+    @app.get("/health")
+    def health():
+        return {
+            "status": "ok",
+            "service": "podpay",
+            "solana_wallet": client.wallet_address,
+            "solana_mode": client.mode,
+            "solana_rpc": client.rpc_url,
+            "chain": pod_service.verify_chain(resolved_db),
+        }
+
+    @app.get("/api/me")
+    def me(request: Request):
+        user = current_user(request)
+        if user is None:
+            return JSONResponse({"detail": "Belum login."}, status_code=401)
+        return user
+
+    @app.post("/api/register")
+    def register_api(payload: RegisterIn):
+        try:
+            outcome = pod_service.register_user(
+                resolved_db, full_name=payload.full_name,
+                username_or_phone=payload.username_or_phone, role=payload.role,
+                shop_name=payload.shop_name,
+            )
+        except (ValidationError, UsernameTakenError) as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=_error_status(exc))
+        body = {"user": outcome["user"], "merchant": outcome["merchant"],
+                "workspace": WORKSPACE_BY_ROLE[outcome["user"]["role"]]}
+        response = JSONResponse(body, status_code=201)
+        set_session_cookie(response, outcome["user"])
+        return response
+
+    @app.post("/api/login")
+    def login_api(payload: LoginIn):
+        try:
+            user = pod_service.get_user(resolved_db, payload.user_id)
+        except UserNotFoundError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=404)
+        response = JSONResponse({"user": user, "workspace": WORKSPACE_BY_ROLE[user["role"]]})
+        set_session_cookie(response, user)
+        return response
+
+    def resolve_merchant_id(request: Request, merchant_id_arg):
+        """Merchant dari sesi (dipaksa profil sendiri) atau merchant_id eksplisit (API publik)."""
+        user = current_user(request)
+        if user is not None:
+            if user["role"] != "merchant":
+                return None, JSONResponse(
+                    {"detail": "Hanya akun Merchant yang dapat mengelola integrasi."},
+                    status_code=403,
+                )
+            profile = pod_service.get_merchant_for_user(resolved_db, user["id"])
+            if profile is None:
+                return None, JSONResponse(
+                    {"detail": "Akun merchant ini belum memiliki profil toko."},
+                    status_code=400,
+                )
+            return profile["id"], None
+        if merchant_id_arg is None:
+            return None, JSONResponse(
+                {"detail": "merchant_id wajib diisi, atau login sebagai Merchant."},
+                status_code=400,
+            )
+        try:
+            pod_service.get_merchant(resolved_db, int(merchant_id_arg))
+        except MerchantNotFoundError as exc:
+            return None, JSONResponse({"detail": str(exc)}, status_code=404)
+        return int(merchant_id_arg), None
+
+    @app.get("/api/merchant/integrations")
+    def list_integrations_api(request: Request, merchant_id: int | None = None):
+        resolved_id, error = resolve_merchant_id(request, merchant_id)
+        if error is not None:
+            return error
+        return {"merchant_id": resolved_id,
+                "integrations": pod_service.list_integrations(resolved_db, resolved_id)}
+
+    @app.post("/api/merchant/integrations")
+    def upsert_integration_api(payload: IntegrationIn, request: Request):
+        resolved_id, error = resolve_merchant_id(request, payload.merchant_id)
+        if error is not None:
+            return error
+        try:
+            saved = pod_service.upsert_integration(
+                resolved_db, merchant_id=resolved_id, platform=payload.platform,
+                outlet_id_or_name=payload.outlet_id_or_name, is_active=payload.is_active,
+            )
+        except (ValidationError, MerchantNotFoundError) as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=_error_status(exc))
+        return {"integration": saved,
+                "integrations": pod_service.list_integrations(resolved_db, resolved_id)}
+
+    @app.post("/api/orders")
+    def create_order_api(payload: OrderIn, request: Request):
+        try:
+            result = pod_service.create_pod(
+                resolved_db,
+                merchant_id=payload.merchant_id,
+                tx_mode=payload.tx_mode,
+                platform=payload.platform,
+                order_id=payload.order_id,
+                pickup_pin=payload.pickup_pin,
+                amount_idr=payload.amount_idr,
+                order_note=payload.order_note,
+                solana_client=client,
+            )
+        except (DuplicatePoDError, QuotaExceededError, ValidationError, MerchantNotFoundError) as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=_error_status(exc))
+        return order_result_json(request, result)
+
+    @app.post("/api/claims/{claim_code}/confirm")
+    def confirm_api(claim_code: str, payload: ConfirmIn):
+        try:
+            outcome = pod_service.confirm_claim(
+                resolved_db, claim_code,
+                user_id=payload.user_id, confirmation_pin=payload.confirmation_pin,
+                solana_client=client,
+            )
+        except (ClaimNotFoundError, UserNotFoundError) as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=404)
+        except (AlreadyClaimedError, ValidationError, HandshakeExpiredError) as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=_error_status(exc))
+        return {
+            "claim": outcome["claim"], "user": outcome["user"],
+            "minted": outcome["minted"], "progress": outcome["progress"],
+        }
+
+    @app.get("/api/claims/{claim_code}")
+    def claim_api(claim_code: str):
+        try:
+            return pod_service.claim_page_data(resolved_db, claim_code)
+        except ClaimNotFoundError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=404)
+
+    @app.get("/api/users")
+    def users_api(role: str | None = None):
+        if role is not None and role not in pod_service.USER_ROLES:
+            return JSONResponse({"detail": f"Role tidak dikenal: {role}"}, status_code=400)
+        return {"users": pod_service.list_users(resolved_db, role=role)}
+
+    @app.get("/api/users/{user_id}")
+    def user_api(user_id: int):
+        try:
+            return pod_service.get_user(resolved_db, user_id)
+        except UserNotFoundError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=404)
+
+    @app.get("/api/merchants/{merchant_id}")
+    def merchant_api(merchant_id: int):
+        try:
+            return pod_service.get_merchant(resolved_db, merchant_id)
+        except MerchantNotFoundError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=404)
+
+    @app.get("/api/explorer")
+    def explorer_api(limit: int = 100):
+        return {"blocks": pod_service.list_explorer_blocks(resolved_db, limit=limit),
+                "chain": pod_service.verify_chain(resolved_db)}
+
+    return app
+
+
+app = create_app()
+
+if __name__ == "__main__":
+    import uvicorn
+
+    host = os.getenv("POD_HOST", "0.0.0.0")
+    port = int(os.getenv("POD_PORT", "49001"))
+    uvicorn.run("app:app", host=host, port=port, reload=False)

@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}PODPAY Scan — Explorer{% endblock %}
+
+{% block content %}
+<div class="bg-slate-950 text-slate-100 min-h-screen">
+  <header class="border-b border-slate-800 sticky top-0 bg-slate-950/90 backdrop-blur z-10">
+    <div class="max-w-6xl mx-auto px-4 py-3 flex items-center gap-3">
+      <div class="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold text-xs">PAY</div>
+      <div>
+        <h1 class="font-bold leading-tight">PODPAY Scan</h1>
+        <p class="text-[11px] text-slate-400 leading-tight">Explorer publik ala Solscan · cluster devnet</p>
+      </div>
+      <nav class="ml-auto flex gap-2 text-sm font-semibold items-center flex-wrap justify-end">
+        {% if current_user %}
+        <a href="{{ '/' + current_user.role }}" class="px-3 py-1.5 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white">Ruang Kerja @{{ current_user.handle }}</a>
+        <form method="post" action="/logout" class="inline"><button type="submit" class="px-3 py-1.5 rounded-full bg-red-500/15 text-red-300 hover:bg-red-500/25">Keluar / Ganti Peran</button></form>
+        {% else %}
+        <a href="/" class="px-3 py-1.5 rounded-full bg-slate-800 hover:bg-slate-700">Masuk / Daftar</a>
+        {% endif %}
+        <span class="hidden sm:inline px-2.5 py-1.5 rounded-full bg-emerald-500/10 text-emerald-400 text-xs font-bold border border-emerald-500/30">● Devnet</span>
+      </nav>
+    </div>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-4 py-6 space-y-5">
+    <!-- Statistik -->
+    <section class="grid grid-cols-2 md:grid-cols-5 gap-3">
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <p class="text-[11px] uppercase tracking-wide text-slate-500">Total Blok</p>
+        <p class="text-2xl font-extrabold mt-1">{{ stats.total }}</p>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <p class="text-[11px] uppercase tracking-wide text-slate-500">CONFIRMED_MINTED</p>
+        <p class="text-2xl font-extrabold mt-1 text-emerald-400">{{ stats.confirmed }}</p>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <p class="text-[11px] uppercase tracking-wide text-slate-500">AWAITING_HANDSHAKE</p>
+        <p class="text-2xl font-extrabold mt-1 text-amber-400">{{ stats.awaiting }}</p>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <p class="text-[11px] uppercase tracking-wide text-slate-500">EXPIRED / Orphaned</p>
+        <p class="text-2xl font-extrabold mt-1 text-red-400">{{ stats.expired }}</p>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <p class="text-[11px] uppercase tracking-wide text-slate-500">Total POD Ter-mint</p>
+        <p class="text-2xl font-extrabold mt-1 text-indigo-300">{{ stats.total_minted }}</p>
+        <p class="text-[11px] mt-1 {% if chain.valid %}text-emerald-400{% else %}text-red-400{% endif %}">
+          Chain: {% if chain.valid %}VALID ({{ chain.blocks }} blok){% else %}RUSAK di blok #{{ chain.broken_at }}{% endif %}
+        </p>
+      </div>
+    </section>
+
+    <!-- Daftar blok -->
+    <section class="space-y-3">
+      {% if blocks %}
+      {% for b in blocks %}
+      <article class="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5">
+        <div class="flex flex-wrap items-center gap-2">
+          <a href="/explorer" class="font-extrabold text-lg text-indigo-300 hover:text-indigo-200">#{{ b.block_number }}</a>
+          <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-800 text-slate-200">{{ b.tx_mode }}</span>
+          <span class="text-[10px] font-bold px-2 py-0.5 rounded-full {% if b.handshake_status == 'CONFIRMED_MINTED' %}bg-emerald-500/15 text-emerald-300{% elif b.handshake_status == 'EXPIRED' %}bg-red-500/15 text-red-300{% else %}bg-amber-500/15 text-amber-300{% endif %}">{{ b.handshake_status }}</span>
+          <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">{{ b.platform }}</span>
+          <span class="text-sm font-semibold">{{ b.order_id }}</span>
+          <span class="ml-auto text-xs text-slate-500">{{ b.created_at }}</span>
+        </div>
+
+        <dl class="grid md:grid-cols-2 gap-x-6 gap-y-1.5 mt-3 text-xs">
+          <div class="flex gap-2 min-w-0"><dt class="w-20 shrink-0 text-slate-500 font-semibold">Hash</dt><dd class="font-mono break-all text-slate-300" title="{{ b.pod_hash }}">{{ b.pod_hash[:28] }}…</dd></div>
+          <div class="flex gap-2 min-w-0"><dt class="w-20 shrink-0 text-slate-500 font-semibold">Prev Hash</dt><dd class="font-mono break-all text-slate-400" title="{{ b.prev_hash }}">{{ b.prev_hash[:28] }}…</dd></div>
+          <div class="flex gap-2"><dt class="w-20 shrink-0 text-slate-500 font-semibold">Nominal</dt><dd class="font-semibold">Rp{{ b.amount_idr | idr }}</dd></div>
+          <div class="flex gap-2 min-w-0">
+            <dt class="w-20 shrink-0 text-slate-500 font-semibold">Solana</dt>
+            <dd class="min-w-0">
+              {% if b.solscan_url %}
+              <a href="{{ b.solscan_url }}" target="_blank" rel="noopener" class="font-mono text-indigo-300 hover:underline break-all">{{ b.solana_tx_sig[:28] }}… ↗</a>
+              <span class="text-[10px] text-slate-500">({{ b.solana_mode }})</span>
+              {% else %}<span class="text-slate-500">belum dicatat (menunggu Tahap 2)</span>{% endif %}
+            </dd>
+          </div>
+        </dl>
+
+        <div class="mt-3 flex flex-wrap gap-1.5">
+          {% for c in b.claims %}
+          <span class="text-[11px] px-2 py-1 rounded-lg bg-slate-800 border border-slate-700">
+            <span class="capitalize text-slate-400">{{ c.role }}</span>
+            <strong class="ml-1">{{ c.token_amount }} POD</strong>
+            <span class="text-slate-500">· {% if c.user_handle %}@{{ c.user_handle }}{% elif c.recipient_name_or_wallet %}{{ c.recipient_name_or_wallet }}{% else %}belum diklaim{% endif %} · {{ c.status | upper }}</span>
+          </span>
+          {% endfor %}
+        </div>
+      </article>
+      {% endfor %}
+      {% else %}
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-400">
+        Belum ada blok PODPAY. Buat transaksi pertama dari <a href="/" class="text-indigo-300 underline">Portal Merchant</a>.
+      </div>
+      {% endif %}
+    </section>
+  </main>
+  <footer class="text-center text-[11px] text-slate-600 pb-6">PODPAY Scan · Unified Chained Hash · "Don't trust promises, verify every delivery"</footer>
+</div>
+{% endblock %}

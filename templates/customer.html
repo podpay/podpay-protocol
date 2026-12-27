@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}Ruang Kerja Konsumen — PODPAY{% endblock %}
+
+{% block content %}
+{% include "_header.html" %}
+<main class="max-w-5xl mx-auto px-4 py-5 space-y-5">
+  {% if error %}<div class="bg-red-50 border border-red-200 text-red-800 rounded-xl px-4 py-3 text-sm" role="alert">{{ error }}</div>{% endif %}
+  {% if success %}<div class="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-4 py-3 text-sm" role="status">{{ success }}</div>{% endif %}
+
+  <section class="bg-white rounded-2xl shadow-sm p-5">
+    <div class="flex flex-wrap items-baseline gap-x-3">
+      <h1 class="font-bold text-lg">Ruang Kerja Konsumen</h1>
+      <span class="text-sm text-slate-500">{{ current_user.name }} · <span class="text-indigo-600 font-semibold">@{{ current_user.handle }}</span></span>
+      <span class="text-[11px] font-mono text-slate-400 break-all">{{ current_user.wallet_devnet }}</span>
+    </div>
+    <div class="grid grid-cols-3 gap-3 mt-4 text-center">
+      <div class="bg-indigo-50 rounded-xl py-3 px-1"><p class="text-[11px] uppercase text-slate-500">Saldo Konsumen (50% / 65%)</p><p class="font-extrabold text-lg text-indigo-700">{{ summary.confirmed_total }} POD</p></div>
+      <div class="bg-slate-50 rounded-xl py-3 px-1"><p class="text-[11px] uppercase text-slate-500">Terkunci / Terbuka</p><p class="font-bold text-sm sm:text-base">{{ summary.locked }} / {{ summary.unlocked }} POD</p></div>
+      <div class="bg-slate-50 rounded-xl py-3 px-1"><p class="text-[11px] uppercase text-slate-500">Total Belanja</p><p class="font-bold text-sm sm:text-base">Rp{{ progress.total_spend_idr | idr }}</p></div>
+    </div>
+    <div class="mt-5 space-y-3">
+      <p class="font-bold text-sm">Dual Milestone Unlock</p>
+      <div>
+        <div class="flex justify-between text-xs text-slate-500 mb-1"><span>Transaksi</span><span class="font-bold">{{ progress.tx_count }} / 5x</span></div>
+        <div class="h-2.5 bg-slate-200 rounded-full overflow-hidden"><div class="h-full bg-indigo-500 rounded-full" style="width: {{ progress.tx_percent }}%"></div></div>
+      </div>
+      <div>
+        <div class="flex justify-between text-xs text-slate-500 mb-1"><span>Total Belanja</span><span class="font-bold">Rp{{ progress.total_spend_idr | idr }} / Rp100.000</span></div>
+        <div class="h-2.5 bg-slate-200 rounded-full overflow-hidden"><div class="h-full bg-indigo-500 rounded-full" style="width: {{ progress.spend_percent }}%"></div></div>
+      </div>
+      <p class="text-[11px] text-slate-400">Keduanya harus terpenuhi (5x transaksi <strong>DAN</strong> ≥Rp100.000), atau token klaim terbuka setelah 30 hari.{% if progress.eligible %} <strong class="text-emerald-600">Milestone terpenuhi ✓</strong>{% endif %}</p>
+    </div>
+  </section>
+
+  <section class="bg-white rounded-2xl shadow-sm p-5">
+    <h2 class="font-bold text-lg mb-1">Selesaikan Handshake — Langkah ke-2</h2>
+    <p class="text-xs text-slate-500 mb-4">Masukkan Kode Klaim dari QR kasir + PIN (PIN aplikasi, atau 4 digit Dynamic PIN walk-in). Benar → blok CONFIRMED_MINTED &amp; POD-mu ter-mint ke akun ini.</p>
+    <form method="post" action="/customer/confirm" class="grid sm:grid-cols-3 gap-3">
+      <div>
+        <label for="claim_code" class="block text-sm font-medium mb-1">Kode Klaim</label>
+        <input id="claim_code" name="claim_code" required placeholder="POD-CUST-…" autocomplete="off" class="w-full border border-slate-300 rounded-xl px-3 py-2.5 font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+      </div>
+      <div>
+        <label for="confirmation_pin" class="block text-sm font-medium mb-1">PIN Konfirmasi</label>
+        <input id="confirmation_pin" name="confirmation_pin" required placeholder="PIN aplikasi / walk-in" autocomplete="off" class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+      </div>
+      <div class="flex items-end">
+        <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl py-2.5">Konfirmasi &amp; Klaim POD</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="bg-white rounded-2xl shadow-sm p-5">
+    <h2 class="font-bold text-lg mb-3">Katalog Penukaran Voucher / Menu Gratis</h2>
+    <p class="text-xs text-slate-500 mb-4">Syarat: saldo POD <strong>terbuka (unlocked)</strong> mencukupi. Saldo terbukamu: <strong>{{ summary.unlocked }} POD</strong>. (MVP katalog — penebusan tercatat di fase berikutnya; lihat BLUEPRINT.)</p>
+    <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      {% for v in vouchers %}
+      <div class="border {% if summary.unlocked >= v.cost_pod %}border-emerald-300 bg-emerald-50{% else %}border-slate-200 bg-slate-50{% endif %} rounded-2xl p-4">
+        <p class="font-mono text-[11px] text-slate-400">{{ v.code }}</p>
+        <p class="font-bold mt-0.5">{{ v.name }}</p>
+        <p class="text-xs text-slate-500 mt-1">{{ v.description }}</p>
+        <p class="mt-3">
+          <span class="text-[11px] font-bold px-2 py-1 rounded-full {% if summary.unlocked >= v.cost_pod %}bg-emerald-600 text-white{% else %}bg-slate-200 text-slate-600{% endif %}">{{ v.cost_pod }} POD terbuka</span>
+        </p>
+        {% if summary.unlocked >= v.cost_pod %}<p class="text-[11px] text-emerald-700 font-semibold mt-2">Cukup saldo — tunjukkan kode ini di kasir (demo).</p>{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="bg-white rounded-2xl shadow-sm p-5">
+    <h2 class="font-bold mb-3">Riwayat Transaksi &amp; Klaim Saya ({{ history | length }})</h2>
+    {% if history %}
+    <ul class="divide-y divide-slate-100">
+      {% for h in history %}
+      <li class="py-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-800 text-white">#{{ h.block_number }}</span>
+          <span class="text-[11px] font-bold px-2 py-0.5 rounded-full {% if h.handshake_status == 'CONFIRMED_MINTED' %}bg-emerald-100 text-emerald-800{% elif h.handshake_status == 'EXPIRED' %}bg-red-100 text-red-700{% else %}bg-amber-100 text-amber-800{% endif %}">{{ h.handshake_status }}</span>
+          <span class="font-semibold text-sm">{{ h.order_id }}</span>
+          <span class="text-xs text-slate-500">{{ h.platform }} · {{ h.nama_toko }}</span>
+          <span class="ml-auto font-bold text-indigo-700">{{ h.token_amount }} POD</span>
+        </div>
+        <p class="text-[11px] text-slate-400 mt-1">Rp{{ h.amount_idr | idr }} · Token {{ h.status | upper }} · {{ h.order_created_at }} · <a class="underline" href="/claim/{{ h.claim_code }}">detail klaim</a></p>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="text-sm text-slate-400">Belum ada transaksi. Belanja di merchant PODPAY lalu konfirmasi QR-nya di atas.</p>
+    {% endif %}
+  </section>
+</main>
+<footer class="text-center text-[11px] text-slate-400 pb-6">PODPAY Konsumen · 50% (delivery) / 65% (pick-up &amp; walk-in) bagian konsumen</footer>
+{% endblock %}

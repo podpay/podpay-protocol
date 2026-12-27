@@ -1,0 +1,57 @@
+# =============================================================================
+# PODPAY — .gitignore
+# Prinsip: tidak ada private key, kredensial, maupun database lokal yang
+# boleh ter-commit ke GitHub. File di bawah ini dibuat/terisi otomatis saat
+# aplikasi berjalan di lokal dan hanya ada di mesin pemilik proyek.
+# =============================================================================
+
+# --- Rahasia & kredensial: JANGAN PERNAH commit ---
+devnet_keypair.json
+*keypair*.json
+**/*keypair*.json
+.env
+.env.*
+!.env.example
+opencode.json
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+credentials*.json
+*secret*.json
+
+# --- Database lokal (SQLite) ---
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+env/
+
+# --- Build, coverage & log ---
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+*.log
+
+# --- Editor & OS ---
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+Desktop.ini
