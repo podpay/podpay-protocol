@@ -281,6 +281,14 @@
               </a>
               {% endfor %}
             </div>
+            {% if o.handshake_status == 'AWAITING_HANDSHAKE' %}
+            <div class="mt-2">
+              <a href="/merchant?created_order_id={{ o.id }}"
+                 class="text-xs font-bold inline-flex items-center gap-1.5 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl px-3 py-1.5 hover:bg-amber-100">
+                Lihat Barcode &amp; Kembali ke Order — Belum Handshake 2
+              </a>
+            </div>
+            {% endif %}
           </li>
           {% endfor %}
         </ul>
