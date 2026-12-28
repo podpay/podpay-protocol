@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from pod_core import pod_service
 from pod_core.database import connect, init_db
+from pod_core.pod_service import PinLockedError
 from app import create_app
 
 
@@ -153,12 +154,12 @@ class SecurityHardeningTests(unittest.TestCase):
         cust = self.register("Cust D", "cust_d", "customer")
         res = pod_service.create_pod(self.db, merchant_id=merchant["merchant"]["id"], tx_mode="DIRECT_WALKIN", amount_idr=10000)
         claim_code = res["customer_claim"]["claim_code"]
-        # 5 wrong attempts
+        # 5 wrong attempts -> PinLockedError after 5th
         for i in range(5):
-            with self.assertRaises(pod_service.ValidationError):
+            with self.assertRaises((pod_service.ValidationError, PinLockedError)):
                 pod_service.confirm_claim(self.db, claim_code, user_id=cust["user"]["id"], confirmation_pin="0000", solana_client=self.fake)
         # now locked even with correct PIN
-        with self.assertRaises(pod_service.ValidationError) as ctx:
+        with self.assertRaises(PinLockedError) as ctx:
             pod_service.confirm_claim(self.db, claim_code, user_id=cust["user"]["id"], confirmation_pin=res["order"]["pickup_pin"], solana_client=self.fake)
         self.assertIn("terkunci", str(ctx.exception).lower())
 

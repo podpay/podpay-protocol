@@ -126,14 +126,16 @@ IDR_PER_POD = 1_000
 POD_REFERENCE_IDR = IDR_PER_POD  # 1 POD = Rp1.000
 HALVING_INTERVAL = 100  # blok; tiap interval total mint dasar separuhnya
 MAX_SUPPLY_POD = 100_000_000  # Hard cap suplai terprogram (0% alokasi pendiri)
+MAX_PIN_ATTEMPTS = 5  # Maksimal percobaan PIN salah sebelum blokir
 
 WALKIN_TTL_SECONDS = 1800       # Dynamic Counter PIN berlaku 30 menit (waktu masak/WA)
 APP_HANDSHAKE_TTL_SECONDS = 3600  # konfirmasi aplikasi: 60 menit
 
 STATUS_AWAITING = "AWAITING_HANDSHAKE"
+STATUS_CONFIRMATION_RESERVED = "CONFIRMATION_RESERVED"
 STATUS_CONFIRMED = "CONFIRMED_MINTED"
 STATUS_EXPIRED = "EXPIRED"
-HANDSHAKE_STATUSES = (STATUS_AWAITING, STATUS_CONFIRMED, STATUS_EXPIRED)
+HANDSHAKE_STATUSES = (STATUS_AWAITING, STATUS_CONFIRMATION_RESERVED, STATUS_CONFIRMED, STATUS_EXPIRED)
 
 UNLOCK_TX_THRESHOLD = {ROLE_CUSTOMER: 5, ROLE_COURIER: 10}
 UNLOCK_SPEND_THRESHOLD_IDR = 100_000  # khusus Konsumen (Dual Milestone)
@@ -198,6 +200,14 @@ class ClaimNotFoundError(PodError):
 
 class AlreadyClaimedError(PodError):
     pass
+
+
+class PinLockedError(PodError):
+    """Dikeluarkan setelah MAX_PIN_ATTEMPTS percobaan PIN salah; blokir PIN berikutnya."""
+
+
+class SupplyCapError(PodError):
+    """Dikeluarkan saat reservasi suplai akan melewati MAX_SUPPLY_POD."""
 
 
 class HandshakeExpiredError(PodError):
@@ -320,6 +330,81 @@ def total_minted_so_far(conn: sqlite3.Connection) -> int:
         (STATUS_CONFIRMED,),
     ).fetchone()
     return int(row["total"] or 0)
+
+
+def total_allocated_supply(conn: sqlite3.Connection) -> int:
+    """Total alokasi suplai (reserved + minted) dari supply_ledger.
+    Digunakan untuk validasi hard cap dan konsistensi buku besar."""
+    ledger = _get_supply_ledger(conn)
+    return ledger["reserved_supply"] + ledger["minted_supply"]
+
+
+def _get_supply_ledger(conn: sqlite3.Connection) -> dict:
+    row = conn.execute(
+        "SELECT available_supply, reserved_supply, minted_supply FROM supply_ledger WHERE id = 1"
+    ).fetchone()
+    if row is None:
+        raise PodError("Supply ledger belum diinisialisasi.")
+    return {
+        "available_supply": int(row["available_supply"]),
+        "reserved_supply": int(row["reserved_supply"]),
+        "minted_supply": int(row["minted_supply"]),
+    }
+
+
+def reserve_supply(conn: sqlite3.Connection, amount: int) -> None:
+    """Alihkan jumlah token dari available_supply ke reserved_supply secara atomik.
+    Dipanggil dalam transaksi BEGIN IMMEDIATE saat create_pod()."""
+    if amount <= 0:
+        return
+    ledger = _get_supply_ledger(conn)
+    if ledger["available_supply"] < amount:
+        raise PodError(
+            f"Sisa available_supply ({ledger['available_supply']:,}) tidak mencukupi "
+            f"untuk reservasi {amount:,} POD (hard cap tercapai)."
+        )
+    conn.execute(
+        """
+        UPDATE supply_ledger
+        SET available_supply = available_supply - ?,
+            reserved_supply  = reserved_supply + ?,
+            updated_at = ?
+        WHERE id = 1
+        """,
+        (amount, amount, utcnow_iso()),
+    )
+
+
+def release_reserved_supply(conn: sqlite3.Connection, amount: int) -> None:
+    """Kembalikan reserved_supply ke available_supply (saat order EXPIRED)."""
+    if amount <= 0:
+        return
+    conn.execute(
+        """
+        UPDATE supply_ledger
+        SET reserved_supply = MAX(0, reserved_supply - ?),
+            available_supply = available_supply + ?,
+            updated_at = ?
+        WHERE id = 1
+        """,
+        (amount, amount, utcnow_iso()),
+    )
+
+
+def finalize_reserved_supply(conn: sqlite3.Connection, amount: int) -> None:
+    """Alihkan reserved_supply ke minted_supply (saat order CONFIRMED_MINTED)."""
+    if amount <= 0:
+        return
+    conn.execute(
+        """
+        UPDATE supply_ledger
+        SET reserved_supply = MAX(0, reserved_supply - ?),
+            minted_supply = minted_supply + ?,
+            updated_at = ?
+        WHERE id = 1
+        """,
+        (amount, amount, utcnow_iso()),
+    )
 
 
 def mint_total(amount_idr: int, block_number: int = 1, minted_so_far: int = 0) -> int:
@@ -495,7 +580,7 @@ def _ensure_daily_quota(conn: sqlite3.Connection, merchant_id: int) -> dict:
 
 
 def _expire_order_row(conn: sqlite3.Connection, order: sqlite3.Row, now_dt: datetime) -> bool:
-    """Transisi satu order AWAITING → EXPIRED + lepas reservasi kuota. Idempoten."""
+    """Transisi satu order AWAITING → EXPIRED + lepas reservasi kuota & suplai. Idempoten."""
     if order["handshake_status"] != STATUS_AWAITING:
         return False
     if not order["expires_at"] or _parse_iso(order["expires_at"]) > now_dt:
@@ -514,6 +599,12 @@ def _expire_order_row(conn: sqlite3.Connection, order: sqlite3.Row, now_dt: date
         """,
         (order["amount_idr"], order["merchant_id"], today_utc()),
     )
+    # Lepas reserved_supply kembali ke available_supply (hard cap tidak ter-persist).
+    order_mint_total = conn.execute(
+        "SELECT COALESCE(SUM(token_amount), 0) FROM claims WHERE pod_order_id = ?",
+        (order["id"],),
+    ).fetchone()[0]
+    release_reserved_supply(conn, int(order_mint_total))
     return True
 
 
@@ -1393,10 +1484,11 @@ def topup_staking(db_path: str | Path, *, merchant_id: int, amount_idr) -> dict:
             """
             UPDATE merchants
             SET saldo_staking_idr = saldo_staking_idr + ?,
+                verified_deposit_staking_idr = verified_deposit_staking_idr + ?,
                 kuota_harian_idr = kuota_harian_idr + ?
             WHERE id = ?
             """,
-            (amount, quota_added, int(merchant_id)),
+            (amount, amount, quota_added, int(merchant_id)),
         )
         conn.execute("COMMIT")
     except MerchantNotFoundError:
@@ -1840,7 +1932,7 @@ def create_pod(
         raise ValidationError("Catatan pesanan terlalu panjang (maks. 200 karakter).")
     note_c = note_c or None
 
-    # Pra-cek cepat: merchant, kuota, duplikat kombinasi, PIN walk-in aktif.
+    # Pra-cek cepat di luar transaksi: merchant, kuota, duplikat kombinasi.
     conn = connect(db_path)
     try:
         _sweep_expired(conn, now_dt)
@@ -1860,22 +1952,6 @@ def create_pod(
             raise DuplicatePoDError(
                 "PoD untuk kombinasi platform + Order ID + PIN ini sudah pernah dibuat."
             )
-        if mode == TX_WALKIN:
-            # PIN dinamis harus unik di antara walk-in yang masih aktif.
-            for _ in range(20):
-                clash = conn.execute(
-                    """
-                    SELECT id FROM pod_orders
-                    WHERE platform = ? AND pickup_pin = ?
-                      AND handshake_status = 'AWAITING_HANDSHAKE'
-                    """,
-                    (platform_c, pin_c),
-                ).fetchone()
-                if clash is None:
-                    break
-                pin_c = generate_dynamic_pin()
-            else:  # pragma: no cover
-                raise PodError("Gagal menerbitkan PIN walk-in unik.")
     finally:
         conn.close()
 
@@ -1901,6 +1977,35 @@ def create_pod(
             raise DuplicatePoDError(
                 "PoD untuk kombinasi platform + Order ID + PIN ini sudah pernah dibuat."
             )
+        # Walk-in: PIN dinamis harus unik di antara order AWAITING_HANDSHAKE.
+        # Cek di dalam transaksi BEGIN IMMEDIATE dengan retry otomatis jika bentrok
+        # (didukung oleh indeks unik idx_walkin_pin_active).
+        if mode == TX_WALKIN:
+            for _pin_try in range(20):
+                clash = conn.execute(
+                    """
+                    SELECT id FROM pod_orders
+                    WHERE platform = ? AND pickup_pin = ?
+                      AND handshake_status = 'AWAITING_HANDSHAKE'
+                    """,
+                    (platform_c, pin_c),
+                ).fetchone()
+                if clash is None:
+                    break
+                pin_c = generate_dynamic_pin()
+            else:  # pragma: no cover
+                conn.execute("ROLLBACK")
+                raise PodError("Gagal menerbitkan PIN walk-in unik.")
+            # Perbarui duplicate check dengan PIN baru yang di-generate.
+            dup = conn.execute(
+                "SELECT id FROM pod_orders WHERE platform = ? AND order_id = ? AND pickup_pin = ?",
+                (platform_c, order_id_c, pin_c),
+            ).fetchone()
+            if dup is not None:
+                conn.execute("ROLLBACK")
+                raise DuplicatePoDError(
+                    "PoD untuk kombinasi platform + Order ID + PIN ini sudah pernah dibuat."
+                )
 
         last = conn.execute(
             "SELECT pod_hash, block_number FROM pod_orders ORDER BY block_number DESC LIMIT 1"
@@ -1914,6 +2019,18 @@ def create_pod(
             merchant_id=int(merchant_id), created_at=created_at,
         )
         split = compute_split(amount, mode, block_number, minted_so_far=minted_so_far)
+        order_mint_total = sum(split.values())
+
+        # Reservasi suplai atomik: alokasi total mint ke reserved_supply sehingga
+        # dua order bersamaan tidak bisa melampaui MAX_SUPPLY_POD.
+        try:
+            reserve_supply(conn, order_mint_total)
+        except PodError as exc:
+            conn.execute("ROLLBACK")
+            raise SupplyCapError(
+                f"Hard cap suplai tercapai: tidak bisa mencetak {order_mint_total} POD "
+                f"(sisa available_supply tidak mencukupi)."
+            ) from exc
 
         try:
             cursor = conn.execute(
@@ -1922,12 +2039,12 @@ def create_pod(
                     (merchant_id, tx_mode, platform, order_id, pickup_pin,
                      amount_idr, order_note, block_number, prev_hash, pod_hash, hash_version,
                      handshake_status, expires_at, confirmed_at,
-                     solana_tx_sig, solana_mode, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2, 'AWAITING_HANDSHAKE', ?, NULL, NULL, NULL, ?)
+                     solana_tx_sig, solana_mode, failed_pin_attempts, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2, 'AWAITING_HANDSHAKE', ?, NULL, NULL, NULL, ?, ?)
                 """,
                 (
                     int(merchant_id), mode, platform_c, order_id_c, pin_c, amount,
-                    note_c, block_number, prev_hash, pod_hash, expires_at, created_at,
+                    note_c, block_number, prev_hash, pod_hash, expires_at, 0, created_at,
                 ),
             )
         except sqlite3.IntegrityError as exc:
@@ -2071,9 +2188,14 @@ def confirm_claim(
 ) -> dict:
     """Konfirmasi satu claim (langkah ke-2 handshake) atas akun terpilih.
 
-    Atomic anti-double-confirm: lock status klaim/order di transaksi
-    BEGIN IMMEDIATE sebelum memanggil Solana, sehingga request paralel
-    tidak bisa mengirim transaksi Solana ganda.
+    Two-phase atomic outbox anti-double-submit:
+    Phase 1 (inside BEGIN IMMEDIATE): lock claim/order, verify PIN, transition
+    AWAITING_HANDSHAKE → CONFIRMATION_RESERVED + chain_sync_status OUTBOX_PENDING,
+    insert solana_outbox row (queued), COMMIT (supply stays reserved).
+    Phase 2 (outside lock): call Solana RPC — failures → simulated, never crash.
+    Phase 3 (inside BEGIN IMMEDIATE): re-fetch, idempotent short-circuit if already
+    CONFIRMED_MINTED, finalize to CONFIRMED_MINTED + solana outbox sent/confirmed +
+    finalize_reserved_supply, COMMIT.
     """
     init_db(db_path)
     now_dt = _now(now)
@@ -2083,6 +2205,7 @@ def confirm_claim(
     if not str(user_id or "").strip():
         raise ValidationError("Akun wajib dipilih.")
 
+    # -------- PHASE 1: lock & reserve (inside BEGIN IMMEDIATE) --------
     conn = connect(db_path)
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -2104,10 +2227,16 @@ def confirm_claim(
             conn.execute("ROLLBACK")
             raise AlreadyClaimedError("Kode klaim ini sudah pernah diklaim.")
 
+        # Pin lockout check on order-level counter.
+        order_pin_attempts = int(order_row["failed_pin_attempts"] or 0)
+        if order_pin_attempts >= MAX_PIN_ATTEMPTS:
+            conn.execute("ROLLBACK")
+            raise PinLockedError("Klaim terkunci: terlalu banyak percobaan PIN salah. Hubungi dukungan.")
+
         attempts = int(claim.get("failed_pin_attempts") or 0)
         if attempts >= MAX_PIN_ATTEMPTS:
             conn.execute("ROLLBACK")
-            raise ValidationError("Klaim terkunci: terlalu banyak percobaan PIN salah. Hubungi dukungan.")
+            raise PinLockedError("Klaim terkunci: terlalu banyak percobaan PIN salah. Hubungi dukungan.")
 
         user_row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
         if user_row is None:
@@ -2125,13 +2254,20 @@ def confirm_claim(
 
         if pin != claim["pickup_pin"]:
             attempts += 1
+            order_pin_attempts += 1
             conn.execute(
                 "UPDATE claims SET failed_pin_attempts = ? WHERE id = ?",
                 (attempts, claim["id"]),
             )
+            conn.execute(
+                "UPDATE pod_orders SET failed_pin_attempts = ? WHERE id = ?",
+                (order_pin_attempts, order_row["id"]),
+            )
             conn.execute("COMMIT")
-            if attempts >= MAX_PIN_ATTEMPTS:
-                raise ValidationError("PIN konfirmasi salah. Klaim terkunci setelah 5 kali percobaan salah.")
+            if attempts >= MAX_PIN_ATTEMPTS or order_pin_attempts >= MAX_PIN_ATTEMPTS:
+                raise PinLockedError(
+                    "PIN konfirmasi salah. Klaim terkunci setelah 5 kali percobaan salah."
+                )
             raise ValidationError("PIN konfirmasi salah. Transaksi tetap AWAITING_HANDSHAKE.")
 
         now_iso = _iso(now_dt)
@@ -2143,26 +2279,42 @@ def confirm_claim(
         )
 
         if will_mint:
-            # Lock atomik sebelum panggilan Solana: tandai PENDING_ONCHAIN.
+            # Two-phase outbox: transition to CONFIRMATION_RESERVED + OUTBOX_PENDING.
             locked = conn.execute(
                 """
                 UPDATE pod_orders
-                SET chain_sync_status = 'PENDING_ONCHAIN'
+                SET handshake_status = 'CONFIRMATION_RESERVED',
+                    chain_sync_status = 'OUTBOX_PENDING'
                 WHERE id = ? AND handshake_status = 'AWAITING_HANDSHAKE'
-                  AND (chain_sync_status IS NULL OR chain_sync_status = '' OR chain_sync_status = 'SIMULATED_FALLBACK')
                 """,
                 (order_row["id"],),
             ).rowcount
             if locked != 1:
                 conn.execute("ROLLBACK")
-                # Cek ulang status terkini.
-                latest = conn.execute("SELECT handshake_status, chain_sync_status FROM pod_orders WHERE id = ?", (order_row["id"],)).fetchone()
+                latest = conn.execute(
+                    "SELECT handshake_status FROM pod_orders WHERE id = ?",
+                    (order_row["id"],),
+                ).fetchone()
                 if latest and latest["handshake_status"] == STATUS_CONFIRMED:
                     raise AlreadyClaimedError("Order ini sudah terkonfirmasi.")
                 raise ValidationError("Konfirmasi sedang diproses. Coba muat ulang beberapa saat lagi.")
+            conn.execute(
+                """
+                INSERT INTO solana_outbox
+                    (pod_order_id, claim_code, tx_sig, mode, chain_sync_status,
+                     outbox_status, created_at, updated_at)
+                VALUES (?, ?, NULL, NULL, NULL, 'OUTBOX_PENDING', ?, ?)
+                """,
+                (order_row["id"], claim_code, now_iso, now_iso),
+            )
             conn.execute("COMMIT")
+            order_status_after_phase1 = "CONFIRMATION_RESERVED"
         else:
             # Kurir / non-mint: finalisasi langsung dalam transaksi lock ini.
+            # Cek PinLockedError juga di sisi order.
+            if order_pin_attempts >= MAX_PIN_ATTEMPTS:
+                conn.execute("ROLLBACK")
+                raise PinLockedError("Klaim terkunci: terlalu banyak percobaan PIN salah.")
             conn.execute(
                 "UPDATE claims SET user_id = ?, recipient_name_or_wallet = ?, claimed_at = ?, failed_pin_attempts = 0 WHERE id = ?",
                 (int(user_id), recipient, now_iso, claim["id"]),
@@ -2191,7 +2343,7 @@ def confirm_claim(
                 "referral_reward": None,
                 "progress": unlock_progress(user_after, claim_after["role"], claim_after["created_at"], now_dt),
             }
-    except (AlreadyClaimedError, HandshakeExpiredError, ValidationError, UserNotFoundError):
+    except (AlreadyClaimedError, HandshakeExpiredError, ValidationError, UserNotFoundError, PinLockedError):
         raise
     except Exception:
         try:
@@ -2202,7 +2354,7 @@ def confirm_claim(
     finally:
         conn.close()
 
-    # --- Panggilan Solana DI LUAR lock DB (status sudah PENDING_ONCHAIN) ---
+    # -------- PHASE 2: Solana DI LUAR lock DB (status CONFIRMATION_RESERVED) --------
     sol_record = None
     if solana_client is not None:
         try:
@@ -2222,7 +2374,7 @@ def confirm_claim(
     solana_tx_sig, chain_sync_status = _classify_chain_sync(sol_record, order_row["pod_hash"])
     solana_mode = "devnet" if chain_sync_status == "ONCHAIN_CONFIRMED" else "simulated"
 
-    # --- Finalisasi minting atomik ---
+    # -------- PHASE 3: Finalisasi minting atomik (inside BEGIN IMMEDIATE) --------
     conn = connect(db_path)
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -2246,6 +2398,10 @@ def confirm_claim(
         if claim_now["claimed_at"] is not None:
             conn.execute("ROLLBACK")
             raise AlreadyClaimedError("Kode klaim ini sudah pernah diklaim.")
+        # Safety: jika status bukan CONFIRMATION_RESERVED (dibelah request lain).
+        if order_now["handshake_status"] != STATUS_AWAITING and order_now["handshake_status"] != "CONFIRMATION_RESERVED":
+            conn.execute("ROLLBACK")
+            raise ValidationError("Order tidak dalam status yang dapat dikonfirmasi.")
 
         now_iso = _iso(now_dt)
         recipient = f"{user['name']} (@{user['handle']})"
@@ -2261,6 +2417,12 @@ def confirm_claim(
             """,
             (order_now["amount_idr"], int(user_id)),
         )
+        # finalize_reserved_supply: reserved → minted (jumlah token dari semua claim order)
+        order_mint_total = conn.execute(
+            "SELECT COALESCE(SUM(token_amount), 0) FROM claims WHERE pod_order_id = ?",
+            (order_now["id"],),
+        ).fetchone()[0]
+        finalize_reserved_supply(conn, int(order_mint_total))
         conn.execute(
             """
             UPDATE pod_orders SET handshake_status = 'CONFIRMED_MINTED',
@@ -2277,6 +2439,18 @@ def confirm_claim(
               AND claimed_at IS NULL
             """,
             (now_iso, order_now["id"]),
+        )
+        # Update solana_outbox: queued → SENT/CONFIRMED.
+        outbox_status = "CONFIRMED" if chain_sync_status == "ONCHAIN_CONFIRMED" else "SENT"
+        conn.execute(
+            """
+            UPDATE solana_outbox
+            SET tx_sig = ?, mode = ?, chain_sync_status = ?, outbox_status = ?,
+                updated_at = ?
+            WHERE pod_order_id = ? AND outbox_status = 'OUTBOX_PENDING'
+            """,
+            (solana_tx_sig, solana_mode, chain_sync_status, outbox_status,
+             now_iso, order_now["id"]),
         )
         referral_reward = _apply_referral_reward_on_mint(
             conn, order_row=order_now, confirming_user_id=int(user_id), now_iso=now_iso,

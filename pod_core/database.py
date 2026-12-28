@@ -26,6 +26,9 @@ DEFAULT_DB_PATH = BASE_DIR / "data" / "pod_mvp.db"
 
 GENESIS_PREV_HASH = "0" * 64
 
+# Hard cap suplai terprogram PODPAY (0% alokasi pendiri).
+MAX_SUPPLY_POD = 100_000_000
+
 # Aturan Staking UMKM ramah-pemula: merchant baru mulai dari staking
 # Rp100.000 dengan Kuota Harian = 3x staking (Rp300.000/hari). Nilai ini
 # dipakai merchant demo pada DB baru maupun setiap Merchant yang mendaftar.
@@ -69,7 +72,7 @@ _POD_ORDERS_COLUMNS = """
     pod_hash       TEXT    NOT NULL UNIQUE,
     hash_version   INTEGER NOT NULL DEFAULT 2,
     handshake_status TEXT  NOT NULL DEFAULT 'AWAITING_HANDSHAKE'
-                           CHECK (handshake_status IN ('AWAITING_HANDSHAKE', 'CONFIRMED_MINTED', 'EXPIRED')),
+                           CHECK (handshake_status IN ('AWAITING_HANDSHAKE', 'CONFIRMATION_RESERVED', 'CONFIRMED_MINTED', 'EXPIRED')),
     expires_at     TEXT,
     confirmed_at   TEXT,
     customer_user_id INTEGER REFERENCES users(id),
@@ -77,6 +80,7 @@ _POD_ORDERS_COLUMNS = """
     solana_tx_sig  TEXT,
     solana_mode    TEXT,
     chain_sync_status TEXT,
+    failed_pin_attempts INTEGER NOT NULL DEFAULT 0,
     created_at     TEXT    NOT NULL,
     UNIQUE (platform, order_id, pickup_pin)
 """
@@ -139,6 +143,31 @@ CREATE TABLE IF NOT EXISTS order_idempotency_keys (
     merchant_id     INTEGER NOT NULL REFERENCES merchants(id),
     order_id        INTEGER,
     created_at      TEXT    NOT NULL
+);
+"""
+
+SUPPLY_LEDGER_TABLE_DDL = """
+CREATE TABLE IF NOT EXISTS supply_ledger (
+    id             INTEGER PRIMARY KEY CHECK (id = 1),
+    available_supply INTEGER NOT NULL DEFAULT 0 CHECK (available_supply >= 0),
+    reserved_supply  INTEGER NOT NULL DEFAULT 0 CHECK (reserved_supply >= 0),
+    minted_supply    INTEGER NOT NULL DEFAULT 0 CHECK (minted_supply >= 0),
+    updated_at       TEXT    NOT NULL
+);
+"""
+
+SOLANA_OUTBOX_TABLE_DDL = """
+CREATE TABLE IF NOT EXISTS solana_outbox (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    pod_order_id      INTEGER NOT NULL REFERENCES pod_orders(id) ON DELETE CASCADE,
+    claim_code        TEXT    NOT NULL,
+    tx_sig            TEXT,
+    mode              TEXT,
+    chain_sync_status TEXT,
+    outbox_status     TEXT    NOT NULL DEFAULT 'OUTBOX_PENDING'
+                           CHECK (outbox_status IN ('OUTBOX_PENDING', 'SENT', 'CONFIRMED', 'FAILED')),
+    created_at        TEXT    NOT NULL,
+    updated_at        TEXT
 );
 """
 
@@ -230,6 +259,8 @@ CREATE TABLE IF NOT EXISTS merchants (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     nama_toko           TEXT    NOT NULL,
     saldo_staking_idr   INTEGER NOT NULL DEFAULT 0 CHECK (saldo_staking_idr >= 0),
+    subsidized_staking_idr  INTEGER NOT NULL DEFAULT 0 CHECK (subsidized_staking_idr >= 0),
+    verified_deposit_staking_idr INTEGER NOT NULL DEFAULT 0 CHECK (verified_deposit_staking_idr >= 0),
     kuota_harian_idr    INTEGER NOT NULL DEFAULT 0 CHECK (kuota_harian_idr >= 0),
     kuota_terpakai_idr  INTEGER NOT NULL DEFAULT 0 CHECK (kuota_terpakai_idr >= 0),
     kuota_date          TEXT,
@@ -243,6 +274,8 @@ CREATE TABLE IF NOT EXISTS merchants (
         + COURIER_INTEGRATION_TABLE_DDL
         + REFERRAL_REWARD_TABLE_DDL
         + ORDER_IDEMPOTENCY_TABLE_DDL
+        + SUPPLY_LEDGER_TABLE_DDL
+        + SOLANA_OUTBOX_TABLE_DDL
         + ANNOUNCEMENT_TABLE_DDL
         + INDEX_DDL
     )
@@ -405,6 +438,57 @@ def _ensure_order_chain_sync_status_column(conn: sqlite3.Connection) -> None:
         conn.execute("UPDATE pod_orders SET chain_sync_status='SIMULATED_FALLBACK' WHERE solana_mode IS NOT NULL AND solana_mode!='devnet' AND chain_sync_status IS NULL")
 
 
+def _ensure_order_failed_pin_attempts_column(conn: sqlite3.Connection) -> None:
+    """Migrasi aman: tambah failed_pin_attempts ke pod_orders jika belum ada."""
+    if "failed_pin_attempts" not in _column_names(conn, "pod_orders"):
+        conn.execute("ALTER TABLE pod_orders ADD COLUMN failed_pin_attempts INTEGER NOT NULL DEFAULT 0")
+
+
+def _ensure_merchant_staking_split_columns(conn: sqlite3.Connection) -> None:
+    """Migrasi aman: pisahkan subsidi Genesis dan deposit terverifikasi di merchants."""
+    if "subsidized_staking_idr" not in _column_names(conn, "merchants"):
+        conn.execute("ALTER TABLE merchants ADD COLUMN subsidized_staking_idr INTEGER NOT NULL DEFAULT 0 CHECK (subsidized_staking_idr >= 0)")
+    if "verified_deposit_staking_idr" not in _column_names(conn, "merchants"):
+        conn.execute("ALTER TABLE merchants ADD COLUMN verified_deposit_staking_idr INTEGER NOT NULL DEFAULT 0 CHECK (verified_deposit_staking_idr >= 0)")
+    # Backfill merchant demo: saldo awal Rp100.000 jadi subsidi Genesis.
+    rows = conn.execute("SELECT id, saldo_staking_idr FROM merchants").fetchall()
+    for row in rows:
+        mid = row["id"]
+        saldo = int(row["saldo_staking_idr"] or 0)
+        if saldo > 0:
+            conn.execute(
+                "UPDATE merchants SET subsidized_staking_idr = ?, verified_deposit_staking_idr = 0 WHERE id = ?",
+                (saldo, mid),
+            )
+
+
+def _init_supply_ledger(conn: sqlite3.Connection) -> None:
+    """Inisialisasi supply_ledger dengan MAX_SUPPLY_POD sebagai available_supply."""
+    count = conn.execute("SELECT COUNT(*) FROM supply_ledger").fetchone()[0]
+    if count > 0:
+        return
+    now = utcnow_iso()
+    conn.execute(
+        """
+        INSERT INTO supply_ledger (id, available_supply, reserved_supply, minted_supply, updated_at)
+        VALUES (1, ?, 0, 0, ?)
+        """,
+        (MAX_SUPPLY_POD, now),
+    )
+
+
+def _ensure_walkin_pin_unique_index(conn: sqlite3.Connection) -> None:
+    """Pastikan indeks unik PIN walk-in aktif untuk mencegah race condition."""
+    cols = _column_names(conn, "pod_orders")
+    if "handshake_status" not in cols or "platform" not in cols:
+        return
+    conn.executescript(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_walkin_pin_active "
+        "ON pod_orders (platform, pickup_pin) "
+        "WHERE handshake_status = 'AWAITING_HANDSHAKE' AND platform = 'PODPAY_WALKIN';"
+    )
+
+
 # Outlet demo untuk merchant bawaan (id=1) agar kasir demo langsung bisa
 # bertransaksi delivery. Merchant yang mendaftar sendiri mulai dari nol
 # (semua platform nonaktif) dan mengaktifkannya dari kartu Integrasi.
@@ -543,21 +627,27 @@ def init_db(db_path: str | Path | None = None) -> Path:
         _ensure_user_referral_column(conn)
         _ensure_user_password_hash_column(conn)
         _ensure_claim_failed_pin_attempts_column(conn)
+        _ensure_order_failed_pin_attempts_column(conn)
         _ensure_order_chain_sync_status_column(conn)
+        _ensure_merchant_staking_split_columns(conn)
         if "user_id" in _column_names(conn, "claims"):
             conn.execute(USER_INDEX_DDL)
+        _ensure_walkin_pin_unique_index(conn)
+        _init_supply_ledger(conn)
 
         if conn.execute("SELECT COUNT(*) FROM merchants").fetchone()[0] == 0:
             conn.execute(
                 """
                 INSERT INTO merchants
-                    (nama_toko, saldo_staking_idr, kuota_harian_idr,
+                    (nama_toko, saldo_staking_idr, subsidized_staking_idr,
+                     verified_deposit_staking_idr, kuota_harian_idr,
                      kuota_terpakai_idr, kuota_date, created_at)
-                VALUES (?, ?, ?, 0, ?, ?)
+                VALUES (?, ?, ?, 0, ?, 0, ?, ?)
                 """,
                 (
                     DEFAULT_MERCHANT["nama_toko"],
                     DEFAULT_MERCHANT["saldo_staking_idr"],
+                    DEFAULT_MERCHANT["saldo_staking_idr"],  # subsidi Genesis UMKM
                     DEFAULT_MERCHANT["kuota_harian_idr"],
                     today_utc(),
                     utcnow_iso(),

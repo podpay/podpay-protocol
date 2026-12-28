@@ -376,14 +376,17 @@ python -m unittest discover -s tests -v
 
 ---
 
-## Security Hardening (P0)
+## Security Hardening (P0 & P1)
 
 - **Auth nyata:** registrasi/login butuh password/PIN (min. 6 karakter). Password disimpan sebagai hash `pbkdf2_sha256$...` (PBKDF2-HMAC-SHA256 + salt acak). Demo quick-login hanya saat `POD_DEMO_LOGIN=1`.
-- **Sesi:** cookie `podpay_session` HttpOnly SameSite=Lax, HMAC-SHA256 signed. Secret dinamis dari `PODPAY_SESSION_SECRET` atau `data/.session_secret`.
-- **API mutasi tertutup:** endpoint mutasi (`/api/orders`, `/api/merchant/integrations`, `/api/merchant/staking/topup`, `/api/courier/integrations`, `/api/claims/{code}/confirm`, form claim) wajib sesi terverifikasi + role cocok; `merchant_id`/`user_id` dari payload diabaikan. Tanpa sesi -> 401, role salah -> 403.
-- **Klaim aman:** `claim_code` 128-bit (`secrets.token_hex(16)`), wrong-PIN tracking dengan lockout setelah 5 percobaan.
-- **Hash/cap:** Unified Chained Hash v2 canonical JSON (deterministik), verifikasi kompatibel untuk v1/legacy; `MAX_SUPPLY_POD = 100,000,000` enforced.
-- **Konfirmasi atomik:** lock `BEGIN IMMEDIATE` sebelum panggilan Solana untuk mencegah double-confirm/double-tx paralel. Status rantai jujur: `ONCHAIN_CONFIRMED` (Devnet tx nyata) vs `SIMULATED_FALLBACK` (simulasi/offline/fallback) ditampilkan di PODPAY Scan.
+- **Sesi:** cookie `podpay_session` HttpOnly SameSite=Lax, HMAC-SHA256 signed. Secret dinamis dari `PODPAY_SESSION_SECRET` atau `data/.session_secret` (32-byte acak, otomatis).
+- **API mutasi tertutup:** semua endpoint mutasi wajib sesi terverifikasi + role cocok; `merchant_id`/`user_id` diabaikan. Tanpa sesi → 401, role salah → 403.
+- **Klaim aman:** `claim_code` 128-bit (`secrets.token_hex(16)`), `failed_pin_attempts` per order dan per claim, lockout setelah 5 percobaan PIN salah (`PinLockedError`, 423).
+- **Supply ledger & hard cap:** `MAX_SUPPLY_POD = 100,000,000` enforced di `mint_total()` (tidak ada `max(1, ...)`). `supply_ledger` melacak `available_supply` → `reserved_supply` → `minted_supply` secara atomik. `total_allocated_supply` menyatukan claims + referral_rewards.
+- **Atomic Solana outbox:** `confirm_claim()` melakukan dua-fase: lock `CONFIRMATION_RESERVED` + `OUTBOX_PENDING` di dalam `BEGIN IMMEDIATE`, panggil Solana di luar lock, finalisasi ke `CONFIRMED_MINTED` + outbox `SENT`/`CONFIRMED`. Mencegah double-submit Memo.
+- **Chain sync status:** `ONCHAIN_CONFIRMED` (Devnet tx nyata) vs `SIMULATED_FALLBACK` (simulasi/offline) ditampilkan sebagai badge di PODPAY Scan.
+- **Staking accounting:** `merchants.subsidized_staking_idr` (subsidi Genesis UMKM Rp100.000) vs `verified_deposit_staking_idr` (deposit top-up terverifikasi).
+- **PIN walk-in unik atomik:** pemeriksaan keunikan di dalam `BEGIN IMMEDIATE` dengan retry otomatis + indeks unik parsial.
 
 ---
 

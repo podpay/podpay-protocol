@@ -26,8 +26,14 @@ bukti ke Solana Devnet. Siapa pun dapat memverifikasi urutan blok di
 * **Transaksi valid minimum Rp10.000** — transaksi "receh" di bawah itu
   ditolak dan tidak pernah tercatat sebagai blok.
 * **Halving otomatis**: total mint dasar berkurang separuh setiap
-  100 blok (`mint_total = (amount // 1000) // 2^halvings`, minimum 1 POD).
+  100 blok (`mint_total = (amount // 1000) // 2^halvings`; jika hasil
+  halving menyentuh 0, hasil 0 POD — tidak ada `max(1, ...)`).
   Blok 1–100 mint penuh, 101–200 separuh, dst. — sama untuk semua merchant.
+* **Hard cap suplai**: `MAX_SUPPLY_POD = 100,000,000` (100 Juta POD,
+  0% alokasi pendiri). Pencetakan berhenti (return 0 POD) bila total
+  suplai sudah tercapai atau rasio halving habis. Supply ledger
+  (`available_supply` → `reserved_supply` → `minted_supply`) melacak
+  alokasi atomik untuk mencegah pencetakan melampaui cap.
 
 ### (3) Dynamic Mint Split
 
@@ -56,11 +62,18 @@ Setiap transaksi adalah satu **blok** yang terhubung ke hash blok
 sebelumnya — seperti blockchain:
 
 ```
-pod_hash = SHA256( prev_hash | tx_mode | platform | order_id | pickup_pin
-                   | amount_idr | merchant_id | created_at )
+Hash v2 (canonical JSON, aktif):
+payload = {"amount_idr":...,"created_at":"...","merchant_id":...,"order_id":"...","pickup_pin":"...","platform":"...","prev_hash":"...","tx_mode":"..."}
+pod_hash = SHA256(json.dumps(payload, sort_keys=True, separators=(",", ":")))
 prev_hash(genesis) = 64 karakter '0'
+
+Hash v1 (legacy, hanya verifikasi blok Fase 1):
+pod_hash = SHA256(platform|order_id|pickup_pin)
 ```
 
+* `verify_chain()` memverifikasi hash_version=1 dengan formula lama dan
+  hash_version=2 dengan canonical JSON. Backward-compat: blok v2 lama yang
+  masih memakai separator pipe tetap diverifikasi via `compute_unified_hash_legacy_pipe`.
 * Blok tersimpan **immutable**: tidak ada tombol edit/cancel/hapus di
   seluruh UI; satu-satunya transisi status adalah handshake Tahap 2 atau
   kedaluwarsa otomatis.
@@ -69,7 +82,9 @@ prev_hash(genesis) = 64 karakter '0'
   di database akan langsung terdeteksi sebagai rantai putus.
 * Blok Fase 1 lama (`hash_version=1`, formula
   `SHA256(platform|order_id|pin)`) dimigrasi apa adanya dan diverifikasi
-  dengan formula lamanya; blok baru selalu `hash_version=2`.
+  dengan formula lamanya; blok baru selalu `hash_version=2` (canonical JSON).
+* `claim_code` menggunakan 128-bit entropi (`secrets.token_hex(16)`) untuk
+  mencegah brute-force.
 
 ### (5) 2-Step Cryptographic Handshake
 
@@ -80,25 +95,43 @@ Input PIN resmi aplikasi            Buka QR /claim/{code},
 (PIN aplikasi / Dynamic PIN)        pilih akun, masukkan PIN konfirmasi
         │                                     │
         ▼ benar                               ▼ benar
-status = AWAITING_HANDSHAKE          status = CONFIRMED_MINTED
-kuota staking toko TER-RESERVASI     token ter-mint (LOCKED),
-(blok dibuat, token BELUM lahir)     bukti dicatat ke Solana Devnet
+status = AWAITING_HANDSHAKE     status = CONFIRMATION_RESERVED → CONFIRMED_MINTED
+kuota staking toko TER-RESERVASI  pin terverifikasi, supply reserved → minted,
+(blok dibuat, token BELUM lahir)  bukti Solana dicatat (ONCHAIN_CONFIRMED /
+                                   SIMULATED_FALLBACK)
         │
         └─ lewat expires_at tanpa konfirmasi ─► EXPIRED (orphaned)
-           reservasi kuota dilepas, token tidak pernah ter-mint
+           reservasi kuota & supply dilepas, token tidak pernah ter-mih
 ```
+
+* Tahap 2 menggunakan **two-phase atomic outbox** untuk mencegah double
+  submit Solana: (1) di dalam `BEGIN IMMEDIATE`, status order di-lock
+  `AWAITING_HANDSHAKE → CONFIRMATION_RESERVED` + `chain_sync_status =
+  OUTBOX_PENDING`, baris `solana_outbox` (queued) dibuat, COMMIT;
+  (2) di luar lock, RPC Solana dipanggil (gagal → simulasi, tidak pernah
+  crash); (3) kembali ke `BEGIN IMMEDIATE`, finalisasi ke
+  `CONFIRMED_MINTED` + `chain_sync_status ONCHAIN_CONFIRMED` /
+  `SIMULATED_FALLBACK` + `solana_outbox` → `SENT`/`CONFIRMED`, COMMIT.
+  Dua request bersamaan mustahil mengirim transaksi Memo ganda.
+* `chain_sync_status` dipisahkan jujur: `ONCHAIN_CONFIRMED` hanya bila RPC
+  Devnet memverifikasi signature asli; `SIMULATED_FALLBACK` untuk
+  simulasi/offline/fallback. Badge pembeda ditampilkan di PODPAY Scan.
+* `failed_pin_attempts` dicatat per order (`pod_orders`) dan per claim
+  (`claims`). Setelah `MAX_PIN_ATTEMPTS = 5` percobaan PIN salah, blok
+  dikunci (`PinLockedError`) dan PIN berikutnya (termasuk yang benar)
+  ditolak.
 
 * PIN Tahap 1 adalah PIN yang dilihat kasir/kurir dari aplikasi; PIN
   Tahap 2 adalah PIN yang sama yang dimasukkan Konsumen (bukti ia yang
   menerima barang). Untuk DIRECT_WALKIN, PIN Tahap 1 adalah Dynamic
-  Counter PIN 4-digit terbitan sistem (berlaku **3 menit**) yang tampil
+  Counter PIN 4-digit terbitan sistem (berlaku **30 menit**) yang tampil
   di layar kasir untuk dimasukkan Konsumen.
 * Konfirmasi Konsumen adalah pemicu minting + pencatatan Solana.
   Kurir dapat mengonfirmasi bagiannya lebih dulu (tercatat atas akunnya),
   tetapi minting tetap menunggu Konsumen.
 * Kedaluwarsa bersifat **lazy & otomatis** (disapu pada setiap pembacaan):
-  aplikasi 60 menit (`APP_HANDSHAKE_TTL_SECONDS=900`), walk-in 3 menit.
-  **Tidak ada tombol batal dari admin.**
+  aplikasi 60 menit (`APP_HANDSHAKE_TTL_SECONDS=3600`), walk-in 30 menit
+  (`WALKIN_TTL_SECONDS=1800`). **Tidak ada tombol batal dari admin.**
 
 ### Dual Milestone Unlock (bagian dari Pilar 2 & 5)
 
@@ -330,7 +363,9 @@ menimpa) dan tier-nya diturunkan dari saldo tersebut.
   `pod_hash` unik (duplikat ditolak 409 sebelum blok tertulis — dan
   sebelum kuota ter-reservasi).
 * Dynamic PIN walk-in dijamin unik di antara walk-in yang masih
-  `AWAITING_HANDSHAKE` (generate ulang bila bentrok).
+  `AWAITING_HANDSHAKE` (generate ulang bila bentrok, didukung oleh indeks
+  unik parsial `idx_walkin_pin_active`; pemeriksaan keunikan di dalam
+  `BEGIN IMMEDIATE` untuk mencegah race condition).
 * `verify_chain()` menghitung ulang setiap hash dari field tersimpan;
   mengubah nominal/hash di DB akan memunculkan `broken_at` di
   `/health`, `/api/explorer`, dan PODPAY Scan.
@@ -339,8 +374,16 @@ menimpa) dan tier-nya diturunkan dari saldo tersebut.
 
 * Wallet proyek `devnet_keypair.json` (wajib `.gitignore`, dibuat otomatis).
 * Pencatatan terjadi **saat handshake selesai** (`CONFIRMED_MINTED`),
-  bukan saat kasir membuat blok — blok AWAITING/EXPIRED tidak pernah
-  masuk Solana.
+  bukan saat kasir membuat blok — blok AWAITING/CONFIRMATION_RESERVED/EXPIRED
+  tidak pernah masuk Solana sebelum konfirmasi final.
+* **Atomic outbox anti-double-submit**: sebelum RPC Solana dipanggil, order
+  di-lock ke `CONFIRMATION_RESERVED` + `chain_sync_status = OUTBOX_PENDING`
+  dan baris `solana_outbox` (queued) dibuat. Setelah RPC selesai (gagal →
+  simulasi), order difinalisasi ke `CONFIRMED_MINTED` + outbox
+  `SENT`/`CONFIRMED`. Ini mencegah transaksi Memo ganda pada request paralel.
+* `chain_sync_status`: `ONCHAIN_CONFIRMED` hanya bila RPC Devnet
+  memverifikasi signature asli; `SIMULATED_FALLBACK` untuk simulasi/
+  offline/fallback. PODPAY Scan menampilkan badge pembeda secara juhar.
 * Transaksi berisi instruksi Memo v2:
   `PODPAY|{tx_mode}|{platform}|{order_id}|Rp{amount}|block:{n}|hash:{pod_hash[:24]}`.
   Signature disimpan di `pod_orders.solana_tx_sig` (+ `solana_mode`).
@@ -389,14 +432,19 @@ pod_orders (
   order_id TEXT, pickup_pin TEXT, amount_idr INTEGER CHECK > 0,
   order_note TEXT,  -- catatan pesanan/menu opsional (terutama walk-in)
   block_number INTEGER UNIQUE, prev_hash TEXT, pod_hash TEXT UNIQUE,
-  hash_version INTEGER,                       -- 1 = warisan Fase 1, 2 = Unified
+  hash_version INTEGER,                       -- 1 = warisan Fase 1, 2 = Unified JSON
   handshake_status TEXT CHECK IN
-      ('AWAITING_HANDSHAKE','CONFIRMED_MINTED','EXPIRED'),
+      ('AWAITING_HANDSHAKE','CONFIRMATION_RESERVED','CONFIRMED_MINTED','EXPIRED'),
   expires_at TEXT, confirmed_at TEXT,
   customer_user_id INTEGER FK→users, courier_user_id INTEGER FK→users,
-  solana_tx_sig TEXT, solana_mode TEXT, created_at TEXT,
+  solana_tx_sig TEXT, solana_mode TEXT,
+  chain_sync_status TEXT,                   -- ONCHAIN_CONFIRMED / SIMULATED_FALLBACK / OUTBOX_PENDING
+  failed_pin_attempts INTEGER DEFAULT 0,    -- lockout counter per order
+  created_at TEXT,
   UNIQUE (platform, order_id, pickup_pin)
 )
+UNIQUE INDEX idx_walkin_pin_active ON pod_orders(platform, pickup_pin)
+  WHERE handshake_status = 'AWAITING_HANDSHAKE' AND platform = 'PODPAY_WALKIN'
 claims (
   id INTEGER PK, pod_order_id FK→pod_orders,
   claim_code TEXT UNIQUE,                     -- NULL untuk merchant/protocol
@@ -404,7 +452,21 @@ claims (
   user_id INTEGER FK→users, token_amount INTEGER CHECK > 0,
   status TEXT DEFAULT 'locked' CHECK IN ('locked','unlocked'),
   unlock_requirement TEXT, recipient_name_or_wallet TEXT,
-  claimed_at TEXT, created_at TEXT
+  claimed_at TEXT, failed_pin_attempts INTEGER DEFAULT 0, created_at TEXT
+)
+supply_ledger (
+  id INTEGER PK CHECK (id = 1),  -- singleton
+  available_supply INTEGER NOT NULL DEFAULT 0,
+  reserved_supply  INTEGER NOT NULL DEFAULT 0,
+  minted_supply    INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+)  -- inisialisasi available_supply = MAX_SUPPLY_POD (100.000.000)
+solana_outbox (
+  id INTEGER PK AUTOINCREMENT, pod_order_id INTEGER FK→pod_orders,
+  claim_code TEXT NOT NULL, tx_sig TEXT, mode TEXT,
+  chain_sync_status TEXT,
+  outbox_status TEXT DEFAULT 'OUTBOX_PENDING' CHECK IN ('OUTBOX_PENDING','SENT','CONFIRMED','FAILED'),
+  created_at TEXT, updated_at TEXT
 )
 referral_rewards (
   id INTEGER PK, referrer_user_id FK→users, referred_user_id FK→users,
@@ -415,19 +477,32 @@ announcements (
   id INTEGER PK, category TEXT, title TEXT, body TEXT,
   is_pinned INTEGER (0/1), created_at TEXT   -- Mading Digital halaman depan
 )
+merchants (
+  id INTEGER PK, nama_toko TEXT, saldo_staking_idr INTEGER,
+  subsidized_staking_idr INTEGER DEFAULT 0,  -- subsidi Genesis UMKM (Rp100rb)
+  verified_deposit_staking_idr INTEGER DEFAULT 0,  -- deposit top-up terverifikasi
+  kuota_harian_idr INTEGER, kuota_terpakai_idr INTEGER, kuota_date TEXT,
+  user_id INTEGER FK→users, created_at TEXT
+)
 ```
 
 **Migrasi otomatis**: DB Fase 1 yang sudah ada direbuild oleh `init_db`
 (data lama dipertahankan sebagai blok `hash_version=1` berstatus
 `CONFIRMED_MINTED`, dijahit berantai menurut `id` lama), lalu akun demo
-di-seed. Tidak ada data yang dibuang. Upgrade integrasi hanya
-menambahkan tabel `merchant_integrations` + kolom `pod_orders.order_note`
-di DB yang sudah ada (tanpa rebuild), plus seed outlet demo untuk
-merchant bawaan bila belum ada baris integrasi baginya. Tabel
-`courier_integrations` ditambahkan dengan migrasi yang sama (unik per
-user+platform; demo `@kurir_andi` ter-seed aktif untuk ketiganya, kurir
-baru mulai nonaktif). Tabel `announcements` (PODPAY Bulletin)
-ditambahkan dengan cara yang sama, ter-seed 3 pengumuman awal bila tabel kosong.
+di-seed. Tidak ada data yang dibuang. Upgrade menambahkan:
+
+- Tabel `supply_ledger` (singleton, available/reserved/minted) diinisialisasi
+  dengan `available_supply = MAX_SUPPLY_POD`.
+- Tabel `solana_outbox` (antrean transaksi Solana atomic).
+- Kolom `chain_sync_status`, `failed_pin_attempts` pada `pod_orders`.
+- CHECK constraint `handshake_status` diperluas dengan `CONFIRMATION_RESERVED`.
+- Indeks unik parsial `idx_walkin_pin_active` untuk PIN walk-in aktif.
+- Kolom `subsidized_staking_idr`, `verified_deposit_staking_idr` pada
+  `merchants` (backfill merchant demo: subsidi = Rp100.000).
+- Fungsi migrasi idempotent: `_ensure_order_failed_pin_attempts_column`,
+  `_ensure_merchant_staking_split_columns`, `_init_supply_ledger`,
+  `_ensure_walkin_pin_unique_index` (dipanggil setiap `init_db`, aman untuk
+  dijalankan berkali-kali).
 
 ## 8. Antarmuka & Rute
 
@@ -459,24 +534,40 @@ ditambahkan dengan cara yang sama, ter-seed 3 pengumuman awal bila tabel kosong.
 QR Code digambar di browser (`qrcodejs` CDN) dari URL klaim absolut; kode
 klaim & URL tetap tercetak sebagai teks bila CDN tak terjangkau.
 
-## 9. Keamanan, Keterbatasan MVP & Roadmap
+## 9. Keamanan, Keterbatasan & Roadmap
 
-* PIN disimpan plaintext sesuai model data MVP (PIN aplikasi memang
-  rahasia sesaat). Produksi: simpan hanya HMAC/PIN-hash + secret server,
-  file Dynamic PIN walk-in lewat kanal aman, dan rate-limit percobaan PIN
-  konfirmasi (saat ini PIN salah hanya ditolak, boleh dicoba lagi —
-  jendela 30/60 menit membatasinya).
-* Login demo cepat (dan pendaftaran) belum memakai password — siapa pun
-  yang memegang perangkat dapat mengklik akun demo atau memilih akun lain
-  di form klaim. Produksi: password ter-hash (argon2/bcrypt) atau wallet
-  connect Solana, secret sesi dari env terpisah per lingkungan
-  (`PODPAY_SESSION_SECRET`, `PODPAY_COOKIE_SECURE=1` di HTTPS), dan — untuk
-  form klaim — hanya akun pemilik sesi yang boleh mengonfirmasi bagiannya.
-  Katalog voucher saat ini tampilan saja (penyerahan di kasir); ledger
-  penebusan + pemotongan saldo unlocked adalah fase berikutnya.
-  API JSON lama (`/api/orders`, konfirmasi) belum diautentikasi, kompatibel
-  dengan client Fase 1–2.
-* SPL Token asli belum di-mint ke wallet pengguna; Fase 1–2 PODPAY
+* **Autentikasi sesi**: cookie `podpay_session` HttpOnly SameSite=Lax,
+  HMAC-SHA256-signed payload `{uid, role, handle, iat, exp}`. Secret
+  dinamis: `PODPAY_SESSION_SECRET` env > `data/.session_secret` (32-byte
+  acak, otomatis dibuat, `.gitignore`) > tidak ada hardcoded secret.
+* **Password/PIN akun**: `users.password_hash` (PBKDF2-HMAC-SHA256 +
+  salt acak, 200k iter). Registrasi dan login baru wajib password/PIN
+  minimal 6 karakter. Login cepat demo hanya aktif bila
+  `POD_DEMO_LOGIN=1` (default lokal/test, `0` di produksi).
+* **API mutasi tertutup**: semua endpoint mutasi
+  (`POST /api/merchant/integrations`, `POST /api/merchant/staking/topup`,
+  `POST /api/courier/integrations`, `POST /api/orders`,
+  `POST /api/claims/{code}/confirm`, form web `/orders`, `/claim/{code}`,
+  `/courier/confirm`, `/customer/confirm`) wajib sesi terverifikasi +
+  role cocok. `merchant_id`/`user_id` dari payload diabaikan; identitas
+  dari sesi. Tanpa sesi → 401, role salah → 403.
+* **Klaim aman**: `claim_code` 128-bit (`secrets.token_hex(16)`),
+  `failed_pin_attempts` per order dan per claim, lockout setelah
+  `MAX_PIN_ATTEMPTS = 5` percobaan PIN salah (`PinLockedError`, 423).
+* **Supply integrity**: `MAX_SUPPLY_POD = 100,000,000` enforced di
+  `mint_total()` (tidak ada `max(1, ...)`; return 0 bila cap tercapai).
+  `create_pod()` melakukan reservasi suplai atomik (`BEGIN IMMEDIATE`);
+  `EXPIRED` melepaskan reservasi; `CONFIRMED_MINTED` mentransfer ke
+  `minted_supply`. `total_allocated_supply` menyatukan claims +
+  referral_rewards.
+* **PIN walk-in**: keunikan dinamis di dalam `BEGIN IMMEDIATE` dengan
+  retry otomatis + indeks unik parsial (mencegah race condition).
+* **Staking accounting**: `merchants.subsidized_staking_idr` (subsidi
+  Genesis UMKM Rp100.000) vs `verified_deposit_staking_idr` (deposit
+  top-up terverifikasi).
+* Produksi: `PODPAY_COOKIE_SECURE=1` di HTTPS, secret sesi dari env
+  terpisah per lingkungan.
+* SPL Token asli belum di-mint ke wallet pengguna; fase berikutnya.
   mencatat kepemilikan sebagai `claims` LOCKED di SQLite + bukti Memo
   Devnet. Fase berikutnya: mint/transfer SPL saat `unlocked`, job unlock
   berkala, indexer rekonsiliasi signature simulasi → asli.

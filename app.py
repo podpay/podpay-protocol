@@ -47,7 +47,9 @@ from pod_core.pod_service import (
     HandshakeExpiredError,
     MerchantNotFoundError,
     PlatformNotActiveError,
+    PinLockedError,
     QuotaExceededError,
+    SupplyCapError,
     UserNotFoundError,
     UsernameTakenError,
     ValidationError,
@@ -126,6 +128,10 @@ def format_idr(value) -> str:
 def _error_status(exc: Exception) -> int:
     if isinstance(exc, HandshakeExpiredError):
         return 410
+    if isinstance(exc, PinLockedError):
+        return 423  # Locked
+    if isinstance(exc, SupplyCapError):
+        return 409  # Conflict (hard cap)
     if isinstance(exc, (DuplicatePoDError, AlreadyClaimedError, UsernameTakenError)):
         return 409
     if isinstance(exc, (ClaimNotFoundError, MerchantNotFoundError, UserNotFoundError)):
@@ -558,7 +564,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
                 order_note=order_note or None,
                 solana_client=client,
             )
-        except (DuplicatePoDError, QuotaExceededError, ValidationError, MerchantNotFoundError) as exc:
+        except (DuplicatePoDError, QuotaExceededError, ValidationError, MerchantNotFoundError, SupplyCapError, PinLockedError) as exc:
             return templates.TemplateResponse(
                 request, "merchant.html",
                 merchant_context(request, own_merchant, error=str(exc), form=form_values),
@@ -706,7 +712,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
                 request, "courier.html",
                 courier_context(request, error=str(exc)), status_code=404,
             )
-        except (AlreadyClaimedError, ValidationError, HandshakeExpiredError, UserNotFoundError) as exc:
+        except (AlreadyClaimedError, ValidationError, HandshakeExpiredError, UserNotFoundError, PinLockedError) as exc:
             return templates.TemplateResponse(
                 request, "courier.html",
                 courier_context(request, error=str(exc)), status_code=_error_status(exc),
@@ -782,7 +788,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
                 request, "customer.html",
                 customer_context(request, error=str(exc)), status_code=404,
             )
-        except (AlreadyClaimedError, ValidationError, HandshakeExpiredError, UserNotFoundError) as exc:
+        except (AlreadyClaimedError, ValidationError, HandshakeExpiredError, UserNotFoundError, PinLockedError) as exc:
             return templates.TemplateResponse(
                 request, "customer.html",
                 customer_context(request, error=str(exc)), status_code=_error_status(exc),
@@ -855,7 +861,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
                  "current_user": session_user},
                 status_code=404,
             )
-        except (AlreadyClaimedError, ValidationError, HandshakeExpiredError, UserNotFoundError) as exc:
+        except (AlreadyClaimedError, ValidationError, HandshakeExpiredError, UserNotFoundError, PinLockedError) as exc:
             try:
                 ctx = claim_context(request, claim_code, user_id=session_user["id"], error=str(exc))
             except ClaimNotFoundError:
@@ -1060,7 +1066,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
                 order_note=payload.order_note,
                 solana_client=client,
             )
-        except (DuplicatePoDError, QuotaExceededError, ValidationError, MerchantNotFoundError) as exc:
+        except (DuplicatePoDError, QuotaExceededError, ValidationError, MerchantNotFoundError, SupplyCapError, PinLockedError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=_error_status(exc))
         return order_result_json(request, result)
 
@@ -1084,7 +1090,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             )
         except (ClaimNotFoundError, UserNotFoundError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=404)
-        except (AlreadyClaimedError, ValidationError, HandshakeExpiredError) as exc:
+        except (AlreadyClaimedError, ValidationError, HandshakeExpiredError, PinLockedError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=_error_status(exc))
         return {
             "claim": outcome["claim"], "user": outcome["user"],
