@@ -118,12 +118,17 @@ sisa rounding ke Konsumen, jumlah split selalu sama dengan total mint):
 ### 4. Unified Chained SHA-256 Hash
 
 Setiap transaksi adalah satu blok yang terhubung ke hash blok
-sebelumnya — seperti blockchain:
+sebelumnya - seperti blockchain. Hash v2 (aktif) memakai canonical JSON
+(`json.dumps(..., sort_keys=True, separators=(",", ":"))`) agar
+deterministik lintas implementasi:
 
+```json
+{"amount_idr":...,"created_at":"...","merchant_id":...,"order_id":"...","pickup_pin":"...","platform":"...","prev_hash":"...","tx_mode":"..."}
 ```
-pod_hash = SHA256( prev_hash | tx_mode | platform | order_id | pickup_pin
-                   | amount_idr | merchant_id | created_at )
-```
+
+`pod_hash = SHA256(canonical_json)`. Blok legacy `hash_version=1` tetap
+diverifikasi oleh `verify_chain()` (tampil di `/health`, API, dan
+PODPAY Scan) untuk kompatibilitas mundur.
 
 Blok bersifat **immutable**: tidak ada tombol edit/cancel/hapus di
 seluruh UI. Satu-satunya transisi status adalah handshake Tahap 2 atau
@@ -136,10 +141,10 @@ saja langsung terdeteksi.
 - **Tahap 1 — Kasir/Pickup:** PIN resmi aplikasi (atau Dynamic PIN)
   membuat blok `AWAITING_HANDSHAKE` dan mereservasi kuota staking toko.
 - **Tahap 2 — Konfirmasi Konsumen:** QR dibuka, akun dipilih, PIN
-  dimasukkan → status `CONFIRMED_MINTED`, token ter-mint, bukti dicatat
+  dimasukkan -> status `CONFIRMED_MINTED`, token ter-mint, bukti dicatat
   ke Solana Devnet.
 - **Kedaluwarsa otomatis:** melewati `expires_at` (30 menit walk-in,
-  60 menit aplikasi) tanpa konfirmasi → `EXPIRED` (orphaned, token
+  60 menit aplikasi) tanpa konfirmasi -> `EXPIRED` (orphaned, token
   tidak pernah ter-mint, reservasi kuota dilepas). Tidak ada tombol
   batal dari admin.
 
@@ -167,14 +172,19 @@ Unlock** terpenuhi: Konsumen ≥5x transaksi **dan** akumulasi belanja
   nama toko, mode transaksi, total POD yang dibagikan) dengan tombol
   menuju PODPAY Scan (`/explorer`).
 - Tiga tab masuk peran (Toko/Merchant, Kurir/Courier, Konsumen/Customer)
-  dengan login cepat akun demo, plus **form Daftar Akun Baru** (Nama
-  Lengkap, Username/No. HP, Peran, Nama Toko khusus Merchant) yang
-  otomatis membuat akun `users`, wallet Devnet unik, dan profil merchant
+  dengan **login password/PIN (min. 6 karakter)**, plus **form Daftar Akun Baru**
+  (Nama Lengkap, Username/No. HP, Password/PIN, Peran, Nama Toko khusus Merchant)
+  yang otomatis membuat akun `users`, wallet Devnet unik, dan profil merchant
   dengan staking awal UMKM **Rp100.000** (Kuota Harian **Rp300.000** = 3x
-  staking, Tier 1 Starter) — dapat dinaikkan kapan saja lewat Top-Up Staking.
-- Sesi login disimpan sebagai cookie **HttpOnly bertanda tangan
-  HMAC-SHA256**; tombol *Keluar / Ganti Peran* ada di header. Link QR
-  `/claim/{code}` tetap publik dan mengenali sesi yang sedang login.
+  staking, Tier 1 Starter) - dapat dinaikkan kapan saja lewat Top-Up Staking.
+- Login cepat akun demo hanya tampil bila `POD_DEMO_LOGIN=1` (default aktif untuk
+  lokal/test; default nonaktif saat `PODPAY_ENV=production` kecuali di-set eksplisit).
+  Password demo lokal disiapkan untuk pengujian.
+- Sesi login disimpan sebagai cookie `podpay_session` HttpOnly SameSite=Lax,
+  HMAC-SHA256-signed dengan secret dari `PODPAY_SESSION_SECRET` atau file lokal
+  `data/.session_secret` (32-byte acak, gitignored). Tombol *Keluar / Ganti Peran*
+  ada di header. Link QR `/claim/{code}` tetap publik dan mengenali sesi yang sedang
+  login, namun konfirmasi klaim wajib memakai akun sesi yang sesuai perannya.
 
 ### Ruang Kerja Khusus (Mobile-First, Tailored UI)
 
@@ -217,8 +227,8 @@ ditolak** dan mendaftar dengan referral memberi **0 POD**.
 
 Bonus cair **hanya** saat pengguna yang diajak terlibat dalam transaksi yang lolos
 Handshake `CONFIRMED_MINTED`: **2% dari total mint transaksi** dipotong langsung
-dari porsi **Kas Protokol** (bukan mint tambahan) — Delivery 5% → 3% Protokol + 2%
-Pengajak; Walk-In/Self Pick-Up 10% → 8% Protokol + 2% Pengajak. **Total suplai
+dari porsi **Kas Protokol** (bukan mint tambahan) — Delivery 5% -> 3% Protokol + 2%
+Pengajak; Walk-In/Self Pick-Up 10% -> 8% Protokol + 2% Pengajak. **Total suplai
 tetap 100%**. Riwayat tersimpan di tabel `referral_rewards` (LOCKED/UNLOCKED).
 
 Di `/merchant`, `/courier`, `/customer` tersedia kartu **Program Referral Ekosistem
@@ -245,7 +255,7 @@ handshake, split token per akun) beserta tautan langsung ke
 - **Merchant Staking & kuota harian** — nominal tiap blok ter-reservasi
   dari kuota staking toko sejak Tahap 1, terlepas otomatis saat blok
   kedaluwarsa, reset harian (UTC). Merchant baru mulai ramah-pemula:
-  staking **Rp100.000 → kuota Rp300.000/hari**.
+  staking **Rp100.000 -> kuota Rp300.000/hari**.
 
 ### Progressive Merchant Staking & Top-Up
 
@@ -311,12 +321,18 @@ boleh pernah ter-commit.
 
 ### Alur Coba Cepat (Demo)
 
-1. Buka `/` → tab **Toko / Merchant** → *Masuk* sebagai `@tokodemo`
-   (ketiga integrasi delivery demo sudah aktif).
-2. Buat transaksi `DELIVERY_APP`: pilih pil GoFood, isi Order ID, PIN
-   Penjemputan, Total Harga Rp → blok `AWAITING_HANDSHAKE` + QR terbit.
-3. *Keluar / Ganti Peran* → tab **Konsumen / Customer** → masuk sebagai
-   `@sari` → di `/customer` masukkan Kode Klaim QR + PIN yang sama →
+1. Buka `/` -> tab **Toko / Merchant** -> *Masuk* sebagai `@tokodemo`
+   (password demo lokal: `demo123`, atau tombol demo cepat bila `POD_DEMO_LOGIN=1`;
+   ketiga integrasi delivery demo sudah aktif).
+2. Buat transaksi `DELIVERY_APP`: pilih pil GoFood, isi Order ID, PIN Penjemputan,
+   Total Harga Rp -> blok `AWAITING_HANDSHAKE` + QR terbit.
+3. *Keluar / Ganti Peran* -> tab **Konsumen / Customer** -> masuk sebagai
+   `@sari` -> di `/customer` masukkan Kode Klaim QR + PIN yang sama (sesi akun
+   wajib cocok peran) -> blok menjadi `CONFIRMED_MINTED`, POD ter-mint & bukti
+   Solana dicatat (`ONCHAIN_CONFIRMED` bila Devnet sukses, atau
+   `SIMULATED_FALLBACK` saat fallback).
+4. Lihat bloknya di `/explorer`; konfirmasi bagian Kurir sebagai `@kurir_andi`
+   di `/courier`.
    blok menjadi `CONFIRMED_MINTED`, POD ter-mint & tercatat ke Devnet.
 4. Lihat bloknya di `/explorer`; konfirmasi bagian Kurir sebagai
    `@kurir_andi` di `/courier`.
@@ -364,7 +380,7 @@ python -m unittest discover -s tests -v
 
 - **Auth nyata:** registrasi/login butuh password/PIN (min. 6 karakter). Password disimpan sebagai hash `pbkdf2_sha256$...` (PBKDF2-HMAC-SHA256 + salt acak). Demo quick-login hanya saat `POD_DEMO_LOGIN=1`.
 - **Sesi:** cookie `podpay_session` HttpOnly SameSite=Lax, HMAC-SHA256 signed. Secret dinamis dari `PODPAY_SESSION_SECRET` atau `data/.session_secret`.
-- **API mutasi tertutup:** endpoint mutasi (`/api/orders`, `/api/merchant/integrations`, `/api/merchant/staking/topup`, `/api/courier/integrations`, `/api/claims/{code}/confirm`, form claim) wajib sesi terverifikasi + role cocok; `merchant_id`/`user_id` dari payload diabaikan. Tanpa sesi => 401, role salah => 403.
+- **API mutasi tertutup:** endpoint mutasi (`/api/orders`, `/api/merchant/integrations`, `/api/merchant/staking/topup`, `/api/courier/integrations`, `/api/claims/{code}/confirm`, form claim) wajib sesi terverifikasi + role cocok; `merchant_id`/`user_id` dari payload diabaikan. Tanpa sesi -> 401, role salah -> 403.
 - **Klaim aman:** `claim_code` 128-bit (`secrets.token_hex(16)`), wrong-PIN tracking dengan lockout setelah 5 percobaan.
 - **Hash/cap:** Unified Chained Hash v2 canonical JSON (deterministik), verifikasi kompatibel untuk v1/legacy; `MAX_SUPPLY_POD = 100,000,000` enforced.
 - **Konfirmasi atomik:** lock `BEGIN IMMEDIATE` sebelum panggilan Solana untuk mencegah double-confirm/double-tx paralel. Status rantai jujur: `ONCHAIN_CONFIRMED` (Devnet tx nyata) vs `SIMULATED_FALLBACK` (simulasi/offline/fallback) ditampilkan di PODPAY Scan.
@@ -459,7 +475,7 @@ Keputusan berikut **diabadikan sebagai arah arsitektur produksi/mainnet** (MVP s
 - [x] **Fase 4 — Integrasi Delivery Eksternal:** aktivasi GoFood/GrabFood/ShopeeFood per merchant, gating platform aktif, kasir tanpa input menu
 - [x] **Fase 5 — Progressive Staking:** staking awal UMKM Rp100rb (kuota 3x = Rp300rb/hari), Top-Up Staking bertingkat & Tier Mitra (Starter/Growing/Super)
 - [ ] **Fase 6 — Produksi:** autentikasi sungguhan (password ter-hash / wallet connect), ledger penebusan voucher, SPL Token asli saat `unlocked`, job unlock berkala
-- [ ] **Fase 7 — Skala & Ekosistem:** webhook/API resmi delivery app, onboarding multi-merchant massal, indexer rekonsiliasi signature simulasi → on-chain, PWA/aplikasi mobile, audit smart contract & mainnet
+- [ ] **Fase 7 — Skala & Ekosistem:** webhook/API resmi delivery app, onboarding multi-merchant massal, indexer rekonsiliasi signature simulasi -> on-chain, PWA/aplikasi mobile, audit smart contract & mainnet
 
 ---
 
