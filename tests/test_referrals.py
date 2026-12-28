@@ -61,8 +61,7 @@ class ReferralBase(unittest.TestCase):
     def register(self, name, handle, role, shop_name=None, referral_code=None):
         return pod_service.register_user(
             self.db, full_name=name, username_or_phone=handle, role=role,
-            shop_name=shop_name, referral_code=referral_code,
-        )
+            shop_name=shop_name, referral_code=referral_code, password='pass123456')
 
     def make_delivery(self, *, order_id="GF-REF-1", amount=50_000, pin="1234"):
         # 50000 => 50 POD; 2% = 1 POD (integer). Delivery split 50/30/15/5 => 25/15/7/3.
@@ -271,6 +270,7 @@ class TestReferralUI(ReferralBase):
             "role": "customer",
             "shop_name": "",
             "referral_code": "@tokodemo",
+            "password": "pass123456",
         }, follow_redirects=False)
         self.assertEqual(resp.status_code, 303)
         user = pod_service.get_user_by_handle(self.db, "formref1")

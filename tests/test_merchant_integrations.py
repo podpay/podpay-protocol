@@ -42,8 +42,7 @@ class IntegrationBase(unittest.TestCase):
     def new_merchant(self, handle="toko_baru", shop="Toko Baru"):
         outcome = pod_service.register_user(
             self.db, full_name="Owner Baru", username_or_phone=handle,
-            role="merchant", shop_name=shop,
-        )
+            role="merchant", shop_name=shop, password='pass123456')
         return outcome["user"], outcome["merchant"]
 
     def create(self, merchant_id, **over):
@@ -229,7 +228,7 @@ class TestWebIntegrations(IntegrationBase):
     def register_merchant_web(self, handle="web_toko"):
         resp = self.http.post("/register", data={
             "full_name": "Web Owner", "username_or_phone": handle,
-            "role": "merchant", "shop_name": "Toko Web"}, follow_redirects=False)
+            "role": "merchant", "shop_name": "Toko Web", "password": "pass123456"}, follow_redirects=False)
         self.assertEqual(resp.status_code, 303)
         user = next(u for u in pod_service.list_users(self.db) if u["handle"] == handle)
         return user, pod_service.get_merchant_for_user(self.db, user["id"])
@@ -313,6 +312,9 @@ class TestWebIntegrations(IntegrationBase):
     def test_api_integrations_and_gating(self):
         _user, merchant = self.new_merchant("api_toko", "Toko API")
         mid = merchant["id"]
+        # login as merchant (API mutasi wajib sesi)
+        login = self.http.post("/api/login", json={"handle": "api_toko", "password": "pass123456"})
+        self.assertEqual(login.status_code, 200, login.text)
 
         listing = self.http.get(f"/api/merchant/integrations?merchant_id={mid}")
         self.assertEqual(listing.status_code, 200)
@@ -343,10 +345,10 @@ class TestWebIntegrations(IntegrationBase):
         self.assertIn("belum diaktifkan", gofood_blocked.json()["detail"])
 
     def test_api_integration_requires_merchant_context(self):
-        # Tanpa sesi & tanpa merchant_id -> 400; sesi customer -> 403.
+        # Tanpa sesi -> 401; sesi customer -> 403.
         resp = self.http.post("/api/merchant/integrations", json={
             "platform": "GOFOOD", "outlet_id_or_name": "X", "is_active": True})
-        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.status_code, 401)
 
         sari = next(u for u in pod_service.list_users(self.db) if u["handle"] == "sari")
         self.http.post("/login", data={"user_id": sari["id"]}, follow_redirects=False)

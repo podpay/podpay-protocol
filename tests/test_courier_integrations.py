@@ -49,7 +49,7 @@ class CourierIntegrationBase(unittest.TestCase):
 
     def new_courier(self, name="Budi Kurir", handle="budi_kurir"):
         res = pod_service.register_user(self.db, full_name=name,
-                                        username_or_phone=handle, role="courier")
+                                        username_or_phone=handle, role="courier", password='pass123456')
         return res["user"]
 
 
@@ -219,6 +219,7 @@ class TestCourierIntegrationApiAndWeb(CourierIntegrationBase):
 
     def test_api_list_and_upsert(self):
         courier = self.new_courier(handle="api_kurir")
+        self.login("api_kurir")
         # list
         listed = self.http.get(f"/api/courier/integrations?user_id={courier['id']}")
         self.assertEqual(listed.status_code, 200)

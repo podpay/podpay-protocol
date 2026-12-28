@@ -28,6 +28,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import uuid
 import time
 from pathlib import Path
@@ -71,30 +72,30 @@ class OrderIn(BaseModel):
     pickup_pin: str | None = None
     amount_idr: int
     order_note: str | None = None
-    merchant_id: int = 1
+    merchant_id: int | None = None  # diabaikan; identitas dari sesi
 
 
 class IntegrationIn(BaseModel):
     platform: str
     outlet_id_or_name: str = ""
     is_active: bool = True
-    merchant_id: int | None = None
+    merchant_id: int | None = None  # diabaikan; identitas dari sesi
 
 
 class CourierIntegrationIn(BaseModel):
     platform: str
     driver_code_or_plate: str = ""
     is_active: bool = True
-    user_id: int | None = None
+    user_id: int | None = None  # diabaikan; identitas dari sesi
 
 
 class TopupIn(BaseModel):
     amount_idr: int
-    merchant_id: int | None = None
+    merchant_id: int | None = None  # diabaikan; identitas dari sesi
 
 
 class ConfirmIn(BaseModel):
-    user_id: int
+    user_id: int | None = None  # diabaikan; identitas dari sesi
     confirmation_pin: str
 
 
@@ -104,10 +105,14 @@ class RegisterIn(BaseModel):
     role: str
     shop_name: str | None = None
     referral_code: str | None = None
+    password: str
 
 
 class LoginIn(BaseModel):
-    user_id: int
+    handle: str | None = None
+    password: str | None = None
+    demo_user_id: int | None = None
+    user_id: int | None = None  # legacy demo compat
 
 
 def format_idr(value) -> str:
@@ -136,16 +141,44 @@ def _b64decode(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
+
+def _load_or_create_session_secret(secret_file: Path) -> bytes:
+    """Secret sesi dinamis: env > file lokal > generate acak 32-byte lalu simpan."""
+    env = os.getenv("PODPAY_SESSION_SECRET")
+    if env:
+        return env.encode("utf-8")
+    secret_file.parent.mkdir(parents=True, exist_ok=True)
+    if secret_file.exists():
+        raw = secret_file.read_bytes().strip()
+        if len(raw) >= 32:
+            return raw
+    raw = secrets.token_bytes(32)
+    secret_file.write_bytes(raw)
+    try:
+        os.chmod(secret_file, 0o600)
+    except Exception:
+        pass
+    return raw
+
+
+def _demo_login_enabled() -> bool:
+    """Login cepat akun demo: POD_DEMO_LOGIN=1 default lokal/test, 0 di produksi."""
+    explicit = os.getenv("POD_DEMO_LOGIN")
+    if explicit is not None:
+        return explicit.strip() == "1"
+    # default 0 di produksi, 1 di lokal/test
+    return os.getenv("PODPAY_ENV", "").strip().lower() != "production"
+
 def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI:
     """Factory aplikasi — ``db_path``, ``solana_client``, ``session_secret`` bisa diinjeksi."""
     resolved_db = Path(db_path) if db_path is not None else default_db_path()
     init_db(resolved_db)
     client = solana_client or SolanaProofClient()
-    secret = (
-        session_secret
-        or os.getenv("PODPAY_SESSION_SECRET")
-        or "podpay-dev-secret-ganti-di-produksi"
-    ).encode("utf-8")
+    if session_secret is not None:
+        secret = session_secret.encode("utf-8") if isinstance(session_secret, str) else session_secret
+    else:
+        secret = _load_or_create_session_secret(resolved_db.parent / ".session_secret")
+    demo_login_on = _demo_login_enabled()
 
     app = FastAPI(title="PODPAY", version="0.3.0")
     app.state.db_path = resolved_db
@@ -251,7 +284,8 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             "demo_users": {
                 role: pod_service.list_users(resolved_db, role=role)
                 for role in ("merchant", "courier", "customer")
-            },
+            } if demo_login_on else {"merchant": [], "courier": [], "customer": []},
+            "demo_login_enabled": demo_login_on,
             "user_count": len(pod_service.list_users(resolved_db)),
             "pod_reference_idr": pod_service.POD_REFERENCE_IDR,
             "halving": pod_service.halving_status(stats["total"]),
@@ -390,6 +424,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
         role: str = Form(...),
         shop_name: str = Form(""),
         referral_code: str = Form(""),
+        password: str = Form(...),
     ):
         form_values = {"full_name": full_name, "username_or_phone": username_or_phone,
                        "role": role, "shop_name": shop_name, "referral_code": referral_code}
@@ -399,6 +434,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
                 username_or_phone=username_or_phone, role=role,
                 shop_name=shop_name or None,
                 referral_code=referral_code or None,
+                password=password,
             )
         except (ValidationError, UsernameTakenError) as exc:
             return home_error(request, exc, form=form_values)
@@ -407,13 +443,28 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
         return response
 
     @app.post("/login", name="login")
-    def login_form(request: Request, user_id: int = Form(...), next: str = Form("")):
+    def login_form(
+        request: Request,
+        handle: str = Form(""),
+        password: str = Form(""),
+        demo_user_id: str = Form(""),
+        user_id: str = Form(""),
+        next: str = Form(""),
+    ):
         try:
-            user = pod_service.get_user(resolved_db, user_id)
-        except UserNotFoundError as exc:
+            if handle.strip():
+                user = pod_service.authenticate_user(resolved_db, handle=handle, password=password)
+            else:
+                if not demo_login_on:
+                    raise ValidationError("Login cepat demo dinonaktifkan. Gunakan username + password/PIN.")
+                picked = demo_user_id or user_id
+                if not str(picked).strip():
+                    raise ValidationError("Pilih akun demo atau masukkan username + password/PIN.")
+                user = pod_service.get_user(resolved_db, int(picked))
+        except (ValidationError, UserNotFoundError) as exc:
             return templates.TemplateResponse(
                 request, "home.html",
-                home_context(request, error=str(exc)), status_code=404,
+                home_context(request, error=str(exc), active_tab="masuk"), status_code=_error_status(exc),
             )
         workspace = WORKSPACE_BY_ROLE[user["role"]]
         target = next if next == workspace else workspace
@@ -773,32 +824,45 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
     def claim_submit(
         request: Request,
         claim_code: str,
-        user_id: int = Form(...),
         confirmation_pin: str = Form(...),
+        user_id: str = Form(""),  # diabaikan (legacy form compat)
     ):
+        session_user = current_user(request)
+        if session_user is None:
+            return RedirectResponse(url=f"/?next=/claim/{claim_code}", status_code=303)
+        try:
+            claim = pod_service.get_claim(resolved_db, claim_code)
+        except ClaimNotFoundError:
+            return templates.TemplateResponse(
+                request, "claim.html",
+                {"request": request, "not_found": True, "claim_code": claim_code,
+                 "current_user": session_user},
+                status_code=404,
+            )
+        if session_user["role"] != claim["role"]:
+            ctx = claim_context(request, claim_code, user_id=session_user["id"], error="Akses ditolak: role akun login tidak sesuai dengan klaim ini.")
+            return templates.TemplateResponse(request, "claim.html", ctx, status_code=403)
         try:
             outcome = pod_service.confirm_claim(
                 resolved_db, claim_code,
-                user_id=user_id, confirmation_pin=confirmation_pin,
+                user_id=session_user["id"], confirmation_pin=confirmation_pin,
                 solana_client=client,
             )
         except ClaimNotFoundError:
             return templates.TemplateResponse(
                 request, "claim.html",
                 {"request": request, "not_found": True, "claim_code": claim_code,
-                 "current_user": current_user(request)},
+                 "current_user": session_user},
                 status_code=404,
             )
         except (AlreadyClaimedError, ValidationError, HandshakeExpiredError, UserNotFoundError) as exc:
             try:
-                ctx = claim_context(request, claim_code, user_id=user_id, error=str(exc))
+                ctx = claim_context(request, claim_code, user_id=session_user["id"], error=str(exc))
             except ClaimNotFoundError:
                 ctx = {"request": request, "not_found": True, "claim_code": claim_code,
-                       "current_user": current_user(request)}
+                       "current_user": session_user}
                 return templates.TemplateResponse(request, "claim.html", ctx, status_code=404)
-            return templates.TemplateResponse(
-                request, "claim.html", ctx, status_code=_error_status(exc)
-            )
+            return templates.TemplateResponse(request, "claim.html", ctx, status_code=_error_status(exc))
 
         claim = outcome["claim"]
         user = outcome["user"]
@@ -864,6 +928,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
                 username_or_phone=payload.username_or_phone, role=payload.role,
                 shop_name=payload.shop_name,
                 referral_code=payload.referral_code,
+                password=payload.password,
             )
         except (ValidationError, UsernameTakenError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=_error_status(exc))
@@ -876,39 +941,38 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
     @app.post("/api/login")
     def login_api(payload: LoginIn):
         try:
-            user = pod_service.get_user(resolved_db, payload.user_id)
-        except UserNotFoundError as exc:
-            return JSONResponse({"detail": str(exc)}, status_code=404)
+            if payload.handle:
+                user = pod_service.authenticate_user(resolved_db, handle=payload.handle, password=payload.password or "")
+            else:
+                if not demo_login_on:
+                    return JSONResponse({"detail": "Login cepat demo dinonaktifkan. Gunakan handle + password/PIN."}, status_code=403)
+                picked = payload.demo_user_id or payload.user_id
+                if not picked:
+                    return JSONResponse({"detail": "handle+password atau demo_user_id wajib diisi."}, status_code=400)
+                user = pod_service.get_user(resolved_db, int(picked))
+        except (ValidationError, UserNotFoundError) as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=_error_status(exc))
         response = JSONResponse({"user": user, "workspace": WORKSPACE_BY_ROLE[user["role"]]})
         set_session_cookie(response, user)
         return response
 
-    def resolve_merchant_id(request: Request, merchant_id_arg):
-        """Merchant dari sesi (dipaksa profil sendiri) atau merchant_id eksplisit (API publik)."""
+    def require_api_role(request: Request, role: str):
         user = current_user(request)
-        if user is not None:
-            if user["role"] != "merchant":
-                return None, JSONResponse(
-                    {"detail": "Hanya akun Merchant yang dapat mengelola integrasi."},
-                    status_code=403,
-                )
-            profile = pod_service.get_merchant_for_user(resolved_db, user["id"])
-            if profile is None:
-                return None, JSONResponse(
-                    {"detail": "Akun merchant ini belum memiliki profil toko."},
-                    status_code=400,
-                )
-            return profile["id"], None
-        if merchant_id_arg is None:
-            return None, JSONResponse(
-                {"detail": "merchant_id wajib diisi, atau login sebagai Merchant."},
-                status_code=400,
-            )
-        try:
-            pod_service.get_merchant(resolved_db, int(merchant_id_arg))
-        except MerchantNotFoundError as exc:
-            return None, JSONResponse({"detail": str(exc)}, status_code=404)
-        return int(merchant_id_arg), None
+        if user is None:
+            return None, JSONResponse({"detail": "Autentikasi diperlukan. Silakan login."}, status_code=401)
+        if user["role"] != role:
+            return None, JSONResponse({"detail": f"Akses ditolak: endpoint ini khusus role {role}."}, status_code=403)
+        return user, None
+
+    def resolve_merchant_id(request: Request, _merchant_id_arg=None):
+        """Merchant dari sesi (wajib). Argumen merchant_id diabaikan demi keamanan."""
+        user, err = require_api_role(request, "merchant")
+        if err is not None:
+            return None, err
+        profile = pod_service.get_merchant_for_user(resolved_db, user["id"])
+        if profile is None:
+            return None, JSONResponse({"detail": "Akun merchant ini belum memiliki profil toko."}, status_code=400)
+        return profile["id"], None
 
     @app.get("/api/merchant/integrations")
     def list_integrations_api(request: Request, merchant_id: int | None = None):
@@ -946,29 +1010,12 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             return JSONResponse({"detail": str(exc)}, status_code=_error_status(exc))
         return outcome
 
-    def resolve_courier_user_id(request: Request, user_id_arg: int | None):
-        user = current_user(request)
-        if user is not None:
-            if user["role"] != "courier":
-                return None, JSONResponse(
-                    {"detail": "Hanya akun Courier yang dapat mengelola integrasi driver."},
-                    status_code=403,
-                )
-            return user["id"], None
-        if user_id_arg is None:
-            return None, JSONResponse(
-                {"detail": "user_id wajib diisi, atau login sebagai Courier."},
-                status_code=400,
-            )
-        try:
-            target = pod_service.get_user(resolved_db, int(user_id_arg))
-        except UserNotFoundError as exc:
-            return None, JSONResponse({"detail": str(exc)}, status_code=404)
-        if target["role"] != "courier":
-            return None, JSONResponse(
-                {"detail": "user_id harus milik akun Courier."}, status_code=400,
-            )
-        return int(user_id_arg), None
+    def resolve_courier_user_id(request: Request, _user_id_arg: int | None = None):
+        """Courier dari sesi (wajib). Argumen user_id diabaikan demi keamanan."""
+        user, err = require_api_role(request, "courier")
+        if err is not None:
+            return None, err
+        return user["id"], None
 
     @app.get("/api/courier/integrations")
     def list_courier_integrations_api(request: Request, user_id: int | None = None):
@@ -995,10 +1042,16 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
 
     @app.post("/api/orders")
     def create_order_api(payload: OrderIn, request: Request):
+        user, err = require_api_role(request, "merchant")
+        if err is not None:
+            return err
+        own_merchant = pod_service.get_merchant_for_user(resolved_db, user["id"])
+        if own_merchant is None:
+            return JSONResponse({"detail": "Akun merchant ini belum memiliki profil toko."}, status_code=400)
         try:
             result = pod_service.create_pod(
                 resolved_db,
-                merchant_id=payload.merchant_id,
+                merchant_id=own_merchant["id"],
                 tx_mode=payload.tx_mode,
                 platform=payload.platform,
                 order_id=payload.order_id,
@@ -1012,11 +1065,21 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
         return order_result_json(request, result)
 
     @app.post("/api/claims/{claim_code}/confirm")
-    def confirm_api(claim_code: str, payload: ConfirmIn):
+    def confirm_api(claim_code: str, payload: ConfirmIn, request: Request):
+        user = current_user(request)
+        if user is None:
+            return JSONResponse({"detail": "Autentikasi diperlukan. Silakan login."}, status_code=401)
+        # Identitas dari sesi; payload.user_id diabaikan.
+        try:
+            claim = pod_service.get_claim(resolved_db, claim_code)
+        except ClaimNotFoundError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=404)
+        if user["role"] != claim["role"]:
+            return JSONResponse({"detail": "Akses ditolak: role akun tidak sesuai dengan klaim ini."}, status_code=403)
         try:
             outcome = pod_service.confirm_claim(
                 resolved_db, claim_code,
-                user_id=payload.user_id, confirmation_pin=payload.confirmation_pin,
+                user_id=user["id"], confirmation_pin=payload.confirmation_pin,
                 solana_client=client,
             )
         except (ClaimNotFoundError, UserNotFoundError) as exc:

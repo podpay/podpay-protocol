@@ -15,6 +15,7 @@ data lama dipertahankan sebagai blok ``hash_version=1``) — lihat
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import sqlite3
 from datetime import datetime, timezone
@@ -75,6 +76,7 @@ _POD_ORDERS_COLUMNS = """
     courier_user_id  INTEGER REFERENCES users(id),
     solana_tx_sig  TEXT,
     solana_mode    TEXT,
+    chain_sync_status TEXT,
     created_at     TEXT    NOT NULL,
     UNIQUE (platform, order_id, pickup_pin)
 """
@@ -91,6 +93,7 @@ _CLAIMS_COLUMNS = """
     unlock_requirement        TEXT    NOT NULL,
     recipient_name_or_wallet  TEXT,
     claimed_at                TEXT,
+    failed_pin_attempts       INTEGER NOT NULL DEFAULT 0,
     created_at                TEXT    NOT NULL
 """
 
@@ -203,6 +206,7 @@ CREATE TABLE IF NOT EXISTS users (
     tx_count         INTEGER NOT NULL DEFAULT 0 CHECK (tx_count >= 0),
     total_spend_idr  INTEGER NOT NULL DEFAULT 0 CHECK (total_spend_idr >= 0),
     referred_by_user_id INTEGER REFERENCES users(id),
+    password_hash    TEXT,
     created_at       TEXT    NOT NULL
 );
 """
@@ -318,21 +322,23 @@ def _migrate_legacy(conn: sqlite3.Connection) -> None:
 
         prev_hash = GENESIS_PREV_HASH
         for idx, o in enumerate(old_orders, start=1):
+            legacy_mode = o.get("solana_mode")
+            legacy_chain = "ONCHAIN_CONFIRMED" if legacy_mode == "devnet" else ("SIMULATED_FALLBACK" if legacy_mode else None)
             conn.execute(
                 """
                 INSERT INTO pod_orders_new
                     (id, merchant_id, tx_mode, platform, order_id, pickup_pin,
                      amount_idr, block_number, prev_hash, pod_hash, hash_version,
                      handshake_status, expires_at, confirmed_at, customer_user_id,
-                     courier_user_id, solana_tx_sig, solana_mode, created_at)
+                     courier_user_id, solana_tx_sig, solana_mode, chain_sync_status, created_at)
                 VALUES (?, ?, 'DELIVERY_APP', ?, ?, ?, ?, ?, ?, ?, 1,
-                        'CONFIRMED_MINTED', ?, ?, NULL, NULL, ?, ?, ?)
+                        'CONFIRMED_MINTED', ?, ?, NULL, NULL, ?, ?, ?, ?)
                 """,
                 (
                     o["id"], o["merchant_id"], o["platform"], o["order_id"], o["pickup_pin"],
                     o["amount_idr"], idx, prev_hash, o["pod_hash"],
                     o["created_at"], o["created_at"],
-                    o.get("solana_tx_sig"), o.get("solana_mode"), o["created_at"],
+                    o.get("solana_tx_sig"), legacy_mode, legacy_chain, o["created_at"],
                 ),
             )
             prev_hash = o["pod_hash"]
@@ -343,8 +349,8 @@ def _migrate_legacy(conn: sqlite3.Connection) -> None:
                 INSERT INTO claims_new
                     (id, pod_order_id, claim_code, role, user_id, token_amount,
                      status, unlock_requirement, recipient_name_or_wallet,
-                     claimed_at, created_at)
-                VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
+                     claimed_at, failed_pin_attempts, created_at)
+                VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 0, ?)
                 """,
                 (
                     c["id"], c["pod_order_id"], c.get("claim_code"), c["role"],
@@ -376,6 +382,27 @@ def _ensure_user_referral_column(conn: sqlite3.Connection) -> None:
     """Migrasi aman: tambah referred_by_user_id ke users jika belum ada."""
     if "referred_by_user_id" not in _column_names(conn, "users"):
         conn.execute("ALTER TABLE users ADD COLUMN referred_by_user_id INTEGER REFERENCES users(id)")
+
+
+def _ensure_user_password_hash_column(conn: sqlite3.Connection) -> None:
+    """Migrasi aman: tambah password_hash ke users jika belum ada."""
+    if "password_hash" not in _column_names(conn, "users"):
+        conn.execute("ALTER TABLE users ADD COLUMN password_hash TEXT")
+
+
+def _ensure_claim_failed_pin_attempts_column(conn: sqlite3.Connection) -> None:
+    """Migrasi aman: tambah failed_pin_attempts ke claims jika belum ada."""
+    if "failed_pin_attempts" not in _column_names(conn, "claims"):
+        conn.execute("ALTER TABLE claims ADD COLUMN failed_pin_attempts INTEGER NOT NULL DEFAULT 0")
+
+
+def _ensure_order_chain_sync_status_column(conn: sqlite3.Connection) -> None:
+    """Migrasi aman: tambah chain_sync_status ke pod_orders jika belum ada."""
+    if "chain_sync_status" not in _column_names(conn, "pod_orders"):
+        conn.execute("ALTER TABLE pod_orders ADD COLUMN chain_sync_status TEXT")
+        # Backfill jujur berdasarkan solana_mode yang ada.
+        conn.execute("UPDATE pod_orders SET chain_sync_status='ONCHAIN_CONFIRMED' WHERE solana_mode='devnet' AND chain_sync_status IS NULL")
+        conn.execute("UPDATE pod_orders SET chain_sync_status='SIMULATED_FALLBACK' WHERE solana_mode IS NOT NULL AND solana_mode!='devnet' AND chain_sync_status IS NULL")
 
 
 # Outlet demo untuk merchant bawaan (id=1) agar kasir demo langsung bisa
@@ -472,6 +499,38 @@ def _seed_announcements(conn: sqlite3.Connection) -> None:
         )
 
 
+def _hash_password_local(password: str) -> str:
+    """PBKDF2-HMAC-SHA256 lokal (hindari import sirkular dengan pod_service)."""
+    salt = os.urandom(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 200_000)
+    import base64 as _b64
+    return (
+        "pbkdf2_sha256$200000$"
+        + _b64.urlsafe_b64encode(salt).decode().rstrip("=")
+        + "$"
+        + _b64.urlsafe_b64encode(dk).decode().rstrip("=")
+    )
+
+
+def _ensure_demo_passwords(conn: sqlite3.Connection) -> None:
+    """Set password default demo (demo123) untuk akun demo yang belum punya hash.
+
+    Login cepat demo tetap dikendalikan oleh POD_DEMO_LOGIN; password ini
+    memungkinkan login password-based saat demo login dinonaktifkan.
+    """
+    demo_handles = [u["handle"] for u in DEMO_USERS]
+    rows = conn.execute(
+        f"SELECT id, handle, password_hash FROM users WHERE handle IN ({','.join('?' for _ in demo_handles)})",
+        demo_handles,
+    ).fetchall()
+    for row in rows:
+        if not row["password_hash"]:
+            conn.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ?",
+                (_hash_password_local("demo123"), row["id"]),
+            )
+
+
 def init_db(db_path: str | Path | None = None) -> Path:
     """Buat tabel bila belum ada, migrasi bila perlu, seed merchant & akun demo."""
     path = Path(db_path) if db_path is not None else default_db_path()
@@ -482,6 +541,9 @@ def init_db(db_path: str | Path | None = None) -> Path:
         _ensure_merchant_user_column(conn)
         _ensure_order_note_column(conn)
         _ensure_user_referral_column(conn)
+        _ensure_user_password_hash_column(conn)
+        _ensure_claim_failed_pin_attempts_column(conn)
+        _ensure_order_chain_sync_status_column(conn)
         if "user_id" in _column_names(conn, "claims"):
             conn.execute(USER_INDEX_DDL)
 
@@ -503,6 +565,7 @@ def init_db(db_path: str | Path | None = None) -> Path:
             )
 
         _seed_demo_users(conn)
+        _ensure_demo_passwords(conn)
 
         # Kaitkan toko demo (id=1) ke akun merchant demo bila belum terhubung.
         demo = conn.execute("SELECT id FROM users WHERE handle = 'tokodemo'").fetchone()

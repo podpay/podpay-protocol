@@ -30,7 +30,9 @@ Aturan inti yang ditegakkan modul ini (lihat BLUEPRINT.md):
 """
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 import re
 import secrets
 import sqlite3
@@ -123,6 +125,7 @@ IDR_PER_POD = 1_000
 # Nilai Acuan Voucher PODPAY yang ditampilkan di ticker halaman depan.
 POD_REFERENCE_IDR = IDR_PER_POD  # 1 POD = Rp1.000
 HALVING_INTERVAL = 100  # blok; tiap interval total mint dasar separuhnya
+MAX_SUPPLY_POD = 100_000_000  # Hard cap suplai terprogram (0% alokasi pendiri)
 
 WALKIN_TTL_SECONDS = 1800       # Dynamic Counter PIN berlaku 30 menit (waktu masak/WA)
 APP_HANDSHAKE_TTL_SECONDS = 3600  # konfirmasi aplikasi: 60 menit
@@ -279,7 +282,26 @@ def compute_unified_hash(
     *, prev_hash: str, tx_mode: str, platform: str, order_id: str,
     pickup_pin: str, amount_idr: int, merchant_id: int, created_at: str,
 ) -> str:
-    """Unified Chained SHA-256 (hash_version=2)."""
+    """Unified Chained SHA-256 (hash_version=2, canonical JSON)."""
+    payload = {
+        "prev_hash": prev_hash,
+        "tx_mode": normalize_tx_mode(tx_mode),
+        "platform": platform,
+        "order_id": order_id,
+        "pickup_pin": pickup_pin,
+        "amount_idr": int(amount_idr),
+        "merchant_id": int(merchant_id),
+        "created_at": created_at,
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def compute_unified_hash_legacy_pipe(
+    *, prev_hash: str, tx_mode: str, platform: str, order_id: str,
+    pickup_pin: str, amount_idr: int, merchant_id: int, created_at: str,
+) -> str:
+    """Format v2 lama (pipe) untuk verifikasi blok yang sudah terlanjur ada."""
     canonical = (
         f"{prev_hash}|{normalize_tx_mode(tx_mode)}|{platform}|{order_id}|"
         f"{pickup_pin}|{int(amount_idr)}|{int(merchant_id)}|{created_at}"
@@ -287,35 +309,55 @@ def compute_unified_hash(
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def mint_total(amount_idr: int, block_number: int = 1) -> int:
-    """Total POD ter-mint untuk satu transaksi (dasar 1 POD/Rp1.000 + halving).
+def total_minted_so_far(conn: sqlite3.Connection) -> int:
+    row = conn.execute(
+        """
+        SELECT COALESCE(SUM(c.token_amount), 0) AS total
+        FROM claims c
+        JOIN pod_orders o ON o.id = c.pod_order_id
+        WHERE o.handshake_status = ?
+        """,
+        (STATUS_CONFIRMED,),
+    ).fetchone()
+    return int(row["total"] or 0)
 
-    Halving otomatis: tiap ``HALVING_INTERVAL`` blok, total dasar separuhnya
-    (dibulatkan ke bawah, minimum 1 POD selama transaksi valid).
+
+def mint_total(amount_idr: int, block_number: int = 1, minted_so_far: int = 0) -> int:
+    """POD dasar untuk nominal di blok ke-n, dengan halving otomatis + hard cap.
+
+    * 0 pre-mine, dan berkurang separuh tiap ``HALVING_INTERVAL`` blok.
+    * Hard cap: total suplai ter-mint tidak boleh melewati MAX_SUPPLY_POD.
+    * Jika hasil halving menyentuh 0 atau cap sudah tercapai, hasil 0 POD.
     """
-    amount = parse_amount_idr(amount_idr)
-    base = amount // IDR_PER_POD
+    base = int(parse_amount_idr(amount_idr)) // IDR_PER_POD
     if base <= 0:
         return 0
     halvings = max(0, (int(block_number) - 1) // HALVING_INTERVAL)
-    return max(1, base // (2 ** halvings))
+    amount = base // (2 ** halvings)
+    if amount <= 0:
+        return 0
+    remaining = MAX_SUPPLY_POD - max(0, int(minted_so_far))
+    if remaining <= 0:
+        return 0
+    return min(amount, remaining)
 
 
-def compute_split(amount_idr: int, tx_mode: str = TX_DELIVERY, block_number: int = 1) -> dict[str, int]:
+def compute_split(amount_idr: int, tx_mode: str = TX_DELIVERY, block_number: int = 1, minted_so_far: int = 0) -> dict[str, int]:
     """Pembagian Dynamic Mint Split. Selalu berjumlah = mint_total().
 
     Peran dengan hasil 0 (pembulatan bawah, mis. protokol 5% dari total 10)
     tetap muncul di dict dengan nilai 0 dan tidak dibuatkan baris claim.
     """
     mode = normalize_tx_mode(tx_mode)
-    total = mint_total(amount_idr, block_number)
+    total = mint_total(amount_idr, block_number, minted_so_far=minted_so_far)
     split: dict[str, int] = {}
     allocated = 0
     for role, pct in SPLIT_RATIOS[mode]:
         share = (total * pct) // 100
         split[role] = share
         allocated += share
-    split[ROLE_CUSTOMER] += total - allocated  # sisa rounding ke Konsumen
+    if total > 0:
+        split[ROLE_CUSTOMER] += total - allocated  # sisa rounding ke Konsumen
     return split
 
 
@@ -405,9 +447,13 @@ def unlock_progress(user: dict, role: str, claim_created_at: str, now: datetime 
     }
 
 
+MAX_PIN_ATTEMPTS = 5
+
+
 def generate_claim_code(role: str) -> str:
+    # 128-bit entropy (16 bytes) untuk menutup brute-force claim code.
     prefix = "POD-CUST-" if role == ROLE_CUSTOMER else "POD-COUR-"
-    return prefix + secrets.token_hex(5).upper()
+    return prefix + secrets.token_hex(16).upper()
 
 
 def generate_dynamic_pin() -> str:
@@ -642,6 +688,66 @@ def normalize_referral_code(value: str | None) -> str | None:
     return code or None
 
 
+# ---------------------------------------------------------------------------
+# Password / PIN akun (PBKDF2-HMAC-SHA256)
+# ---------------------------------------------------------------------------
+def _b64e(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _b64d(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", str(password).encode("utf-8"), salt, 200_000)
+    return f"pbkdf2_sha256$200000${_b64e(salt)}${_b64e(dk)}"
+
+
+def verify_password(password: str, encoded: str | None) -> bool:
+    if not encoded or not str(password):
+        return False
+    try:
+        algo, iters_s, salt_b64, dk_b64 = str(encoded).split("$", 3)
+        if algo != "pbkdf2_sha256":
+            return False
+        iters = int(iters_s)
+        salt = _b64d(salt_b64)
+        expected = _b64d(dk_b64)
+        got = hashlib.pbkdf2_hmac("sha256", str(password).encode("utf-8"), salt, iters)
+        return secrets.compare_digest(got, expected)
+    except Exception:
+        return False
+
+
+def validate_password(password: str | None) -> str:
+    pw = str(password or "")
+    if len(pw) < 6:
+        raise ValidationError("Password/PIN minimal 6 karakter.")
+    if len(pw) > 128:
+        raise ValidationError("Password/PIN terlalu panjang (maks. 128 karakter).")
+    return pw
+
+
+def authenticate_user(db_path: str | Path, *, handle: str, password: str) -> dict:
+    """Autentikasi akun dengan handle + password/PIN."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT * FROM users WHERE handle = ?", (normalize_handle(handle),)
+        ).fetchone()
+        if row is None:
+            raise UserNotFoundError("Akun tidak ditemukan.")
+        user = _user_dict(row)
+        if not verify_password(password, user.get("password_hash")):
+            raise ValidationError("Password/PIN salah.")
+        return user
+    finally:
+        conn.close()
+
+
 def register_user(
     db_path: str | Path,
     *,
@@ -650,6 +756,7 @@ def register_user(
     role: str,
     shop_name: str | None = None,
     referral_code: str | None = None,
+    password: str | None = None,
 ) -> dict:
     """Daftarkan akun baru: users + wallet unik (+ profil merchant bila Merchant).
 
@@ -679,6 +786,8 @@ def register_user(
     ref_code = normalize_referral_code(referral_code)
     if ref_code is not None and ref_code == handle:
         raise ValidationError("Kode referral tidak valid: kamu tidak bisa mengajak diri sendiri (self-referral ditolak).")
+    pw = validate_password(password)
+    pw_hash = hash_password(pw)
 
     conn = connect(db_path)
     try:
@@ -703,10 +812,10 @@ def register_user(
         cursor = conn.execute(
             """
             INSERT INTO users (name, handle, role, wallet_devnet, tx_count,
-                               total_spend_idr, referred_by_user_id, created_at)
-            VALUES (?, ?, ?, ?, 0, 0, ?, ?)
+                               total_spend_idr, referred_by_user_id, password_hash, created_at)
+            VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?)
             """,
-            (name, handle, role_c, wallet, referred_by_user_id, now),
+            (name, handle, role_c, wallet, referred_by_user_id, pw_hash, now),
         )
         user_id = cursor.lastrowid
         merchant_profile = None
@@ -1663,6 +1772,14 @@ def verify_chain(db_path: str | Path) -> dict:
                     pickup_pin=data["pickup_pin"], amount_idr=data["amount_idr"],
                     merchant_id=data["merchant_id"], created_at=data["created_at"],
                 )
+                if recomputed != data["pod_hash"]:
+                    # Backward compat: blok v2 lama yang masih memakai separator pipe.
+                    recomputed = compute_unified_hash_legacy_pipe(
+                        prev_hash=data["prev_hash"], tx_mode=data["tx_mode"],
+                        platform=data["platform"], order_id=data["order_id"],
+                        pickup_pin=data["pickup_pin"], amount_idr=data["amount_idr"],
+                        merchant_id=data["merchant_id"], created_at=data["created_at"],
+                    )
             if recomputed != data["pod_hash"]:
                 return {"valid": False, "blocks": len(rows), "broken_at": data["block_number"]}
             prev_expected = data["pod_hash"]
@@ -1790,12 +1907,13 @@ def create_pod(
         ).fetchone()
         prev_hash = last["pod_hash"] if last else GENESIS_PREV_HASH
         block_number = (last["block_number"] + 1) if last else 1
+        minted_so_far = total_minted_so_far(conn)
         pod_hash = compute_unified_hash(
             prev_hash=prev_hash, tx_mode=mode, platform=platform_c,
             order_id=order_id_c, pickup_pin=pin_c, amount_idr=amount,
             merchant_id=int(merchant_id), created_at=created_at,
         )
-        split = compute_split(amount, mode, block_number)
+        split = compute_split(amount, mode, block_number, minted_so_far=minted_so_far)
 
         try:
             cursor = conn.execute(
@@ -1925,6 +2043,23 @@ def create_pod(
 # ---------------------------------------------------------------------------
 # Tahap 2 — handshake oleh Konsumen/Kurir (CONFIRMED_MINTED + Solana)
 # ---------------------------------------------------------------------------
+def _classify_chain_sync(sol_record: dict | None, pod_hash: str) -> tuple[str, str]:
+    """Kembalikan (tx_sig, chain_sync_status) yang jujur."""
+    sig = None
+    mode = None
+    if isinstance(sol_record, dict):
+        sig = sol_record.get("tx_sig") or sol_record.get("signature")
+        mode = (sol_record.get("mode") or sol_record.get("status") or "").lower()
+    if not sig:
+        sig = simulated_signature(pod_hash)
+        mode = "simulated"
+    # ONCHAIN_CONFIRMED hanya bila RPC Devnet benar-benar mengonfirmasi signature asli.
+    is_real = mode == "devnet" and bool(sig) and not str(sig).startswith("SIM-") and len(str(sig)) > 20
+    if is_real:
+        return str(sig), "ONCHAIN_CONFIRMED"
+    return str(sig), "SIMULATED_FALLBACK"
+
+
 def confirm_claim(
     db_path: str | Path,
     claim_code: str,
@@ -1936,12 +2071,9 @@ def confirm_claim(
 ) -> dict:
     """Konfirmasi satu claim (langkah ke-2 handshake) atas akun terpilih.
 
-    * Konsumen mengonfirmasi → order ``CONFIRMED_MINTED`` dan bukti dicatat
-      ke Solana Devnet saat itu juga (fallback simulasi bila gagal).
-    * Kurir mengonfirmasi → bagiannya tercatat atas akunnya; minting tetap
-      menunggu konfirmasi Konsumen bila order masih ``AWAITING_HANDSHAKE``.
-    PIN salah / role akun tidak cocok / sudah diklaim / kedaluwarsa ditolak
-    tanpa mengubah status selain expiry lazy bila memang sudah lewat waktu.
+    Atomic anti-double-confirm: lock status klaim/order di transaksi
+    BEGIN IMMEDIATE sebelum memanggil Solana, sehingga request paralel
+    tidak bisa mengirim transaksi Solana ganda.
     """
     init_db(db_path)
     now_dt = _now(now)
@@ -1951,96 +2083,174 @@ def confirm_claim(
     if not str(user_id or "").strip():
         raise ValidationError("Akun wajib dipilih.")
 
-    # Fase baca: lookup + validasi awal (sebelum panggilan Solana).
     conn = connect(db_path)
     try:
+        conn.execute("BEGIN IMMEDIATE")
         claim = _fetch_claim(conn, claim_code)
         order_row = conn.execute(
             "SELECT * FROM pod_orders WHERE id = ?", (claim["pod_order_id"],)
         ).fetchone()
         if _expire_order_row(conn, order_row, now_dt):
-            raise HandshakeExpiredError(
-                "Handshake kedaluwarsa (EXPIRED): token menjadi orphaned dan tidak ter-mint."
-            )
-        if order_row["handshake_status"] == STATUS_EXPIRED:
-            raise HandshakeExpiredError(
-                "Handshake kedaluwarsa (EXPIRED): token menjadi orphaned dan tidak ter-mint."
-            )
-        if claim["claimed_at"] is not None:
-            raise AlreadyClaimedError("Kode klaim ini sudah pernah diklaim.")
-        user_row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
-        if user_row is None:
-            raise UserNotFoundError(f"User id={user_id} tidak ditemukan.")
-        user = dict(user_row)
-        if user["role"] != claim["role"]:
-            raise ValidationError(
-                f"Akun @{user['handle']} ber-role {user['role']}, "
-                f"sedangkan klaim ini untuk role {claim['role']}."
-            )
-        # Kurir mitra aplikasi delivery wajib mengaktifkan integrasi driver
-        # untuk platform pesanan DELIVERY_APP sebelum bisa mengklaim.
-        if user["role"] == ROLE_COURIER and order_row["tx_mode"] == TX_DELIVERY:
-            _assert_courier_integration_active(conn, int(user_id), order_row["platform"])
-        if pin != claim["pickup_pin"]:
-            raise ValidationError("PIN konfirmasi salah. Transaksi tetap AWAITING_HANDSHAKE.")
-        order_snapshot = dict(order_row)
-        claim_snapshot = dict(claim)
-    finally:
-        conn.close()
-
-    # Solana hanya saat Konsumen menyelesaikan handshake (Tahap 2).
-    solana_tx_sig = None
-    solana_mode = None
-    will_mint = (
-        claim_snapshot["role"] == ROLE_CUSTOMER
-        and order_snapshot["handshake_status"] == STATUS_AWAITING
-    )
-    if will_mint and solana_client is not None:
-        try:
-            proof = solana_client.record_pod_memo(
-                pod_hash=order_snapshot["pod_hash"],
-                platform=order_snapshot["platform"],
-                order_id=order_snapshot["order_id"],
-                amount_idr=order_snapshot["amount_idr"],
-                tx_mode=order_snapshot["tx_mode"],
-                block_number=order_snapshot["block_number"],
-            )
-            solana_tx_sig = proof.get("tx_sig") or simulated_signature(order_snapshot["pod_hash"])
-            solana_mode = proof.get("mode") or "simulated"
-        except Exception:
-            solana_tx_sig = simulated_signature(order_snapshot["pod_hash"])
-            solana_mode = "simulated"
-
-    conn = connect(db_path)
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        claim_now = _fetch_claim(conn, claim_code)
-        order_now = conn.execute(
-            "SELECT * FROM pod_orders WHERE id = ?", (claim_now["pod_order_id"],)
-        ).fetchone()
-        if _expire_order_row(conn, order_now, now_dt):
             conn.execute("COMMIT")
             raise HandshakeExpiredError(
                 "Handshake kedaluwarsa (EXPIRED): token menjadi orphaned dan tidak ter-mint."
             )
-        if order_now["handshake_status"] == STATUS_EXPIRED:
+        if order_row["handshake_status"] == STATUS_EXPIRED:
             conn.execute("ROLLBACK")
             raise HandshakeExpiredError(
                 "Handshake kedaluwarsa (EXPIRED): token menjadi orphaned dan tidak ter-mint."
             )
+        if claim["claimed_at"] is not None:
+            conn.execute("ROLLBACK")
+            raise AlreadyClaimedError("Kode klaim ini sudah pernah diklaim.")
+
+        attempts = int(claim.get("failed_pin_attempts") or 0)
+        if attempts >= MAX_PIN_ATTEMPTS:
+            conn.execute("ROLLBACK")
+            raise ValidationError("Klaim terkunci: terlalu banyak percobaan PIN salah. Hubungi dukungan.")
+
+        user_row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+        if user_row is None:
+            conn.execute("ROLLBACK")
+            raise UserNotFoundError(f"User id={user_id} tidak ditemukan.")
+        user = dict(user_row)
+        if user["role"] != claim["role"]:
+            conn.execute("ROLLBACK")
+            raise ValidationError(
+                f"Akun @{user['handle']} ber-role {user['role']}, "
+                f"sedangkan klaim ini untuk role {claim['role']}."
+            )
+        if user["role"] == ROLE_COURIER and order_row["tx_mode"] == TX_DELIVERY:
+            _assert_courier_integration_active(conn, int(user_id), order_row["platform"])
+
+        if pin != claim["pickup_pin"]:
+            attempts += 1
+            conn.execute(
+                "UPDATE claims SET failed_pin_attempts = ? WHERE id = ?",
+                (attempts, claim["id"]),
+            )
+            conn.execute("COMMIT")
+            if attempts >= MAX_PIN_ATTEMPTS:
+                raise ValidationError("PIN konfirmasi salah. Klaim terkunci setelah 5 kali percobaan salah.")
+            raise ValidationError("PIN konfirmasi salah. Transaksi tetap AWAITING_HANDSHAKE.")
+
+        now_iso = _iso(now_dt)
+        recipient = f"{user['name']} (@{user['handle']})"
+
+        will_mint = (
+            claim["role"] == ROLE_CUSTOMER
+            and order_row["handshake_status"] == STATUS_AWAITING
+        )
+
+        if will_mint:
+            # Lock atomik sebelum panggilan Solana: tandai PENDING_ONCHAIN.
+            locked = conn.execute(
+                """
+                UPDATE pod_orders
+                SET chain_sync_status = 'PENDING_ONCHAIN'
+                WHERE id = ? AND handshake_status = 'AWAITING_HANDSHAKE'
+                  AND (chain_sync_status IS NULL OR chain_sync_status = '' OR chain_sync_status = 'SIMULATED_FALLBACK')
+                """,
+                (order_row["id"],),
+            ).rowcount
+            if locked != 1:
+                conn.execute("ROLLBACK")
+                # Cek ulang status terkini.
+                latest = conn.execute("SELECT handshake_status, chain_sync_status FROM pod_orders WHERE id = ?", (order_row["id"],)).fetchone()
+                if latest and latest["handshake_status"] == STATUS_CONFIRMED:
+                    raise AlreadyClaimedError("Order ini sudah terkonfirmasi.")
+                raise ValidationError("Konfirmasi sedang diproses. Coba muat ulang beberapa saat lagi.")
+            conn.execute("COMMIT")
+        else:
+            # Kurir / non-mint: finalisasi langsung dalam transaksi lock ini.
+            conn.execute(
+                "UPDATE claims SET user_id = ?, recipient_name_or_wallet = ?, claimed_at = ?, failed_pin_attempts = 0 WHERE id = ?",
+                (int(user_id), recipient, now_iso, claim["id"]),
+            )
+            conn.execute(
+                """
+                UPDATE users SET tx_count = tx_count + 1,
+                    total_spend_idr = total_spend_idr + CASE WHEN role = 'customer' THEN ? ELSE 0 END
+                WHERE id = ?
+                """,
+                (order_row["amount_idr"], int(user_id)),
+            )
+            if claim["role"] == ROLE_COURIER:
+                conn.execute(
+                    "UPDATE pod_orders SET courier_user_id = ? WHERE id = ?",
+                    (int(user_id), order_row["id"]),
+                )
+            _refresh_unlocks(conn, int(user_id), now_dt)
+            conn.execute("COMMIT")
+            claim_after = get_claim(db_path, claim_code)
+            user_after = get_user(db_path, int(user_id))
+            return {
+                "claim": claim_after,
+                "user": user_after,
+                "minted": False,
+                "referral_reward": None,
+                "progress": unlock_progress(user_after, claim_after["role"], claim_after["created_at"], now_dt),
+            }
+    except (AlreadyClaimedError, HandshakeExpiredError, ValidationError, UserNotFoundError):
+        raise
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+    # --- Panggilan Solana DI LUAR lock DB (status sudah PENDING_ONCHAIN) ---
+    sol_record = None
+    if solana_client is not None:
+        try:
+            recorder = getattr(solana_client, "record_pod_on_devnet", None) or getattr(solana_client, "record_pod_memo", None)
+            sol_record = recorder(
+                pod_hash=order_row["pod_hash"],
+                platform=order_row["platform"],
+                order_id=order_row["order_id"],
+                amount_idr=order_row["amount_idr"],
+                tx_mode=order_row["tx_mode"],
+                block_number=order_row["block_number"],
+            )
+        except Exception:
+            sol_record = {"tx_sig": simulated_signature(order_row["pod_hash"]), "mode": "simulated"}
+    else:
+        sol_record = {"tx_sig": simulated_signature(order_row["pod_hash"]), "mode": "simulated"}
+    solana_tx_sig, chain_sync_status = _classify_chain_sync(sol_record, order_row["pod_hash"])
+    solana_mode = "devnet" if chain_sync_status == "ONCHAIN_CONFIRMED" else "simulated"
+
+    # --- Finalisasi minting atomik ---
+    conn = connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        claim_now = _fetch_claim(conn, claim_code)
+        order_now = conn.execute("SELECT * FROM pod_orders WHERE id = ?", (claim_now["pod_order_id"],)).fetchone()
+        if _expire_order_row(conn, order_now, now_dt):
+            conn.execute("COMMIT")
+            raise HandshakeExpiredError("Handshake kedaluwarsa (EXPIRED): token menjadi orphaned dan tidak ter-mint.")
+        if order_now["handshake_status"] == STATUS_CONFIRMED:
+            # Sudah final (idempotent) - jangan kirim/mint ulang.
+            conn.execute("ROLLBACK")
+            claim_after = get_claim(db_path, claim_code)
+            user_after = get_user(db_path, int(user_id))
+            return {
+                "claim": claim_after,
+                "user": user_after,
+                "minted": False,
+                "referral_reward": None,
+                "progress": unlock_progress(user_after, claim_after["role"], claim_after["created_at"], now_dt),
+            }
         if claim_now["claimed_at"] is not None:
             conn.execute("ROLLBACK")
             raise AlreadyClaimedError("Kode klaim ini sudah pernah diklaim.")
-        if pin != claim_now["pickup_pin"]:
-            conn.execute("ROLLBACK")
-            raise ValidationError("PIN konfirmasi salah. Transaksi tetap AWAITING_HANDSHAKE.")
-        if user["role"] == ROLE_COURIER and order_now["tx_mode"] == TX_DELIVERY:
-            _assert_courier_integration_active(conn, int(user_id), order_now["platform"])
 
         now_iso = _iso(now_dt)
         recipient = f"{user['name']} (@{user['handle']})"
         conn.execute(
-            "UPDATE claims SET user_id = ?, recipient_name_or_wallet = ?, claimed_at = ? WHERE id = ?",
+            "UPDATE claims SET user_id = ?, recipient_name_or_wallet = ?, claimed_at = ?, failed_pin_attempts = 0 WHERE id = ?",
             (int(user_id), recipient, now_iso, claim_now["id"]),
         )
         conn.execute(
@@ -2051,40 +2261,26 @@ def confirm_claim(
             """,
             (order_now["amount_idr"], int(user_id)),
         )
-        if claim_now["role"] == ROLE_COURIER:
-            conn.execute(
-                "UPDATE pod_orders SET courier_user_id = ? WHERE id = ?",
-                (int(user_id), order_now["id"]),
-            )
-
-        minted = False
-        referral_reward = None
-        if claim_now["role"] == ROLE_CUSTOMER and order_now["handshake_status"] == STATUS_AWAITING:
-            conn.execute(
-                """
-                UPDATE pod_orders SET handshake_status = 'CONFIRMED_MINTED',
-                    confirmed_at = ?, customer_user_id = ?,
-                    solana_tx_sig = ?, solana_mode = ?
-                WHERE id = ?
-                """,
-                (now_iso, int(user_id), solana_tx_sig, solana_mode, order_now["id"]),
-            )
-            # Bagian Merchant & Protokol ikut ter-mint saat handshake selesai.
-            conn.execute(
-                """
-                UPDATE claims SET claimed_at = ?
-                WHERE pod_order_id = ? AND role IN ('merchant', 'protocol')
-                  AND claimed_at IS NULL
-                """,
-                (now_iso, order_now["id"]),
-            )
-            # Referral anti-inflasi 2%: dipotong dari porsi Kas Protokol,
-            # diberikan ke pengajak user yang mengonfirmasi (jika ada).
-            referral_reward = _apply_referral_reward_on_mint(
-                conn, order_row=order_now, confirming_user_id=int(user_id), now_iso=now_iso,
-            )
-            minted = True
-
+        conn.execute(
+            """
+            UPDATE pod_orders SET handshake_status = 'CONFIRMED_MINTED',
+                confirmed_at = ?, customer_user_id = ?,
+                solana_tx_sig = ?, solana_mode = ?, chain_sync_status = ?
+            WHERE id = ?
+            """,
+            (now_iso, int(user_id), solana_tx_sig, solana_mode, chain_sync_status, order_now["id"]),
+        )
+        conn.execute(
+            """
+            UPDATE claims SET claimed_at = ?
+            WHERE pod_order_id = ? AND role IN ('merchant', 'protocol')
+              AND claimed_at IS NULL
+            """,
+            (now_iso, order_now["id"]),
+        )
+        referral_reward = _apply_referral_reward_on_mint(
+            conn, order_row=order_now, confirming_user_id=int(user_id), now_iso=now_iso,
+        )
         _refresh_unlocks(conn, int(user_id), now_dt)
         conn.execute("COMMIT")
     except (AlreadyClaimedError, HandshakeExpiredError, ValidationError):
@@ -2103,11 +2299,10 @@ def confirm_claim(
     return {
         "claim": claim_after,
         "user": user_after,
-        "minted": minted,
+        "minted": True,
         "referral_reward": referral_reward,
         "progress": unlock_progress(user_after, claim_after["role"], claim_after["created_at"], now_dt),
     }
-
 
 def get_order_result(db_path: str | Path, order_id: int, *, merchant_id: int | None = None) -> dict | None:
     """Ambil hasil order dalam bentuk yang sama dengan create_pod (untuk PRG render)."""

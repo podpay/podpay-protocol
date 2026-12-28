@@ -40,8 +40,7 @@ class StakingBase(unittest.TestCase):
     def new_merchant(self, handle="topup_toko", shop="Toko Topup"):
         outcome = pod_service.register_user(
             self.db, full_name="Owner Topup", username_or_phone=handle,
-            role="merchant", shop_name=shop,
-        )
+            role="merchant", shop_name=shop, password='pass123456')
         return outcome["user"], outcome["merchant"]
 
     def walkin(self, merchant_id, amount, pin_note=None, **over):
@@ -161,7 +160,7 @@ class TestWebTopup(StakingBase):
     def register_web_merchant(self, handle="web_topup"):
         resp = self.http.post("/register", data={
             "full_name": "Web Topup", "username_or_phone": handle,
-            "role": "merchant", "shop_name": "Toko Web Topup"}, follow_redirects=False)
+            "role": "merchant", "shop_name": "Toko Web Topup", "password": "pass123456"}, follow_redirects=False)
         self.assertEqual(resp.status_code, 303)
         user = next(u for u in pod_service.list_users(self.db) if u["handle"] == handle)
         return user, pod_service.get_merchant_for_user(self.db, user["id"])
@@ -205,7 +204,10 @@ class TestWebTopup(StakingBase):
 
         no_context = self.http.post("/api/merchant/staking/topup",
                                     json={"amount_idr": 100_000})
-        self.assertEqual(no_context.status_code, 400)
+        self.assertEqual(no_context.status_code, 401)
+
+        login = self.http.post("/api/login", json={"handle": "api_topup", "password": "pass123456"})
+        self.assertEqual(login.status_code, 200, login.text)
 
         ok = self.http.post("/api/merchant/staking/topup", json={
             "merchant_id": mid, "amount_idr": 400_000})
@@ -219,7 +221,8 @@ class TestWebTopup(StakingBase):
             "merchant_id": mid, "amount_idr": 49_999})
         self.assertEqual(too_small.status_code, 400)
 
-        # Sesi customer tidak boleh top-up (403), sesi merchant dipaksa profilnya.
+        # Sesi customer tidak boleh top-up (403).
+        self.http.post("/logout", follow_redirects=False)
         sari = next(u for u in pod_service.list_users(self.db) if u["handle"] == "sari")
         self.http.post("/login", data={"user_id": sari["id"]}, follow_redirects=False)
         forbidden = self.http.post("/api/merchant/staking/topup", json={

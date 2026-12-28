@@ -69,12 +69,23 @@
           <div class="flex gap-2 min-w-0"><dt class="w-20 shrink-0 text-slate-500 font-semibold">Prev Hash</dt><dd class="font-mono break-all text-slate-400" title="{{ b.prev_hash }}">{{ b.prev_hash[:28] }}…</dd></div>
           <div class="flex gap-2"><dt class="w-20 shrink-0 text-slate-500 font-semibold">Nominal</dt><dd class="font-semibold">Rp{{ b.amount_idr | idr }}</dd></div>
           <div class="flex gap-2 min-w-0">
-            <dt class="w-20 shrink-0 text-slate-500 font-semibold">Solana</dt>
-            <dd class="min-w-0">
-              {% if b.solscan_url %}
-              <a href="{{ b.solscan_url }}" target="_blank" rel="noopener" class="font-mono text-indigo-300 hover:underline break-all">{{ b.solana_tx_sig[:28] }}… ↗</a>
-              <span class="text-[10px] text-slate-500">({{ b.solana_mode }})</span>
-              {% else %}<span class="text-slate-500">belum dicatat (menunggu Tahap 2)</span>{% endif %}
+                        <dt class="w-20 shrink-0 text-slate-500 font-semibold">Solana</dt>
+            <dd>
+              {% if b.solana_tx_sig %}
+                {% if b.chain_sync_status == 'ONCHAIN_CONFIRMED' %}
+                  <span class="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 mr-2">ONCHAIN_CONFIRMED</span>
+                  {% if b.solscan_url %}<a href="{{ b.solscan_url }}" target="_blank" rel="noopener" class="font-mono text-indigo-300 hover:underline break-all">{{ b.solana_tx_sig[:28] }}...</a>{% else %}<span class="font-mono text-indigo-300 break-all">{{ b.solana_tx_sig[:28] }}...</span>{% endif %}
+                {% elif b.chain_sync_status == 'SIMULATED_FALLBACK' %}
+                  <span class="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 mr-2">SIMULATED_FALLBACK</span>
+                  <span class="font-mono text-slate-400 break-all">{{ b.solana_tx_sig[:28] }}...</span>
+                  <span class="text-[10px] text-slate-500 ml-1">(bukan bukti on-chain Devnet)</span>
+                {% else %}
+                  <span class="font-mono text-indigo-300 break-all">{{ b.solana_tx_sig[:28] }}...</span>
+                  <span class="text-[10px] text-slate-500">({{ b.solana_mode or b.chain_sync_status or 'unknown' }})</span>
+                {% endif %}
+              {% else %}
+              <span class="text-slate-600">Belum dicatat (menunggu CONFIRMED_MINTED)</span>
+              {% endif %}
             </dd>
           </div>
         </dl>

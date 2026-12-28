@@ -154,23 +154,42 @@
       <button type="button" data-tab-btn="daftar" class="tab-btn px-4 py-2 rounded-full font-bold text-sm bg-slate-100">Daftar Akun Baru</button>
     </div>
 
-    {% for role_key, role_label in [('merchant','Toko / Merchant'),('courier','Kurir / Courier'),('customer','Konsumen / Customer')] %}
+        {% for role_key, role_label in [('merchant','Toko / Merchant'),('courier','Kurir / Courier'),('customer','Konsumen / Customer')] %}
     <div data-tab-panel="{{ role_key }}" class="{% if active_tab != role_key %}hidden{% endif %}">
-      <h3 class="font-bold">Login Cepat Akun Demo — {{ role_label }}</h3>
-      <p class="text-xs text-slate-500 mb-3">Akun demo tanpa password (MVP): satu klik masuk ke ruang kerja {{ role_key }}.</p>
+      <h3 class="font-bold">Masuk - {{ role_label }}</h3>
+      <p class="text-xs text-slate-500 mb-3">Masuk dengan username/handle + password/PIN (min. 6 karakter).</p>
+      <form method="post" action="/login" class="max-w-xl grid sm:grid-cols-2 gap-3 mb-4 border border-slate-200 rounded-2xl p-4 bg-slate-50">
+        <div>
+          <label class="block text-sm font-medium mb-1">Username / Handle</label>
+          <input name="handle" required placeholder="mis. tokodemo" class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <div>
+          <label class="block text-sm font-medium mb-1">Password / PIN</label>
+          <input name="password" type="password" required minlength="6" placeholder="min. 6 karakter" class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <input type="hidden" name="next" value="{{ next_url }}" />
+        <div class="sm:col-span-2">
+          <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-5 py-2.5 rounded-xl">Masuk</button>
+        </div>
+      </form>
+
+      {% if demo_login_enabled %}
+      <h4 class="font-semibold text-sm">Login Cepat Akun Demo (POD_DEMO_LOGIN=1)</h4>
+      <p class="text-xs text-slate-500 mb-3">Khusus lingkungan demo/lokal. Nonaktifkan di produksi dengan <span class="font-mono">POD_DEMO_LOGIN=0</span>.</p>
       <div class="grid sm:grid-cols-2 gap-2">
         {% for u in demo_users[role_key] %}
         <form method="post" action="/login" class="border border-slate-200 rounded-2xl p-3 flex items-center gap-3">
-          <input type="hidden" name="user_id" value="{{ u.id }}" />
+          <input type="hidden" name="demo_user_id" value="{{ u.id }}" />
           <input type="hidden" name="next" value="{{ next_url }}" />
           <div class="min-w-0">
             <p class="font-bold text-sm truncate">{{ u.name }} <span class="text-indigo-600">@{{ u.handle }}</span></p>
-            <p class="text-[11px] text-slate-400 truncate">{{ u.tx_count }}x transaksi{% if u.role == 'customer' %} · belanja Rp{{ u.total_spend_idr | idr }}{% endif %} · {{ (u.wallet_devnet or '')[:16] }}…</p>
+            <p class="text-[11px] text-slate-400 truncate">{{ u.tx_count }}x transaksi{% if u.role == 'customer' %} - belanja Rp{{ u.total_spend_idr | idr }}{% endif %}</p>
           </div>
-          <button type="submit" class="ml-auto shrink-0 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold px-3 py-2 rounded-xl">Masuk</button>
+          <button type="submit" class="ml-auto shrink-0 bg-slate-800 hover:bg-slate-700 text-white text-sm font-bold px-3 py-2 rounded-xl">Masuk Demo</button>
         </form>
         {% endfor %}
       </div>
+      {% endif %}
     </div>
     {% endfor %}
 
@@ -197,6 +216,11 @@
         <div id="shop-field">
           <label for="shop_name" class="block text-sm font-medium mb-1">Nama Toko <span class="text-slate-400 font-normal">(khusus Merchant)</span></label>
           <input id="shop_name" name="shop_name" value="{{ form.shop_name or '' }}" placeholder="mis. Warung Dina" class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <div>
+          <label for="password" class="block text-sm font-medium mb-1">Password / PIN</label>
+          <input id="password" name="password" type="password" required minlength="6" placeholder="min. 6 karakter" class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          <p class="text-[11px] text-slate-400 mt-1">Wajib. Minimal 6 karakter (PIN/password).</p>
         </div>
         <div class="sm:col-span-2">
           <label for="referral_code" class="block text-sm font-medium mb-1">Kode Referral <span class="text-slate-400 font-normal">(opsional, handle pengajak mis. @tokodemo)</span></label>

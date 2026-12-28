@@ -114,31 +114,32 @@
           <p class="text-slate-400 text-xs mt-0.5">Pada {{ claim.claimed_at }} · Kode ini tidak dapat dikonfirmasi ulang.</p>
         </div>
         {% else %}
-        <form method="post" action="/claim/{{ claim.claim_code }}" class="mt-6 space-y-3">
-          <div>
-            <label for="account" class="block text-sm font-medium mb-1">Pilih Akun {% if claim.role == 'customer' %}Konsumen{% else %}Kurir{% endif %}</label>
-            <select id="account" name="user_id" required class="w-full border border-slate-300 rounded-xl px-3 py-3 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500">
-              {% for u in users %}
-              <option value="{{ u.id }}" {% if selected_user and u.id == selected_user.id %}selected{% endif %}>
-                {{ u.name }} (@{{ u.handle }}) — {{ u.tx_count }}x transaksi{% if u.role == 'customer' %}, belanja Rp{{ u.total_spend_idr | idr }}{% endif %}
-              </option>
-              {% endfor %}
-            </select>
+                <form method="post" action="/claim/{{ claim.claim_code }}" class="mt-6 space-y-3">
+          {% if current_user and current_user.role == claim.role %}
+          <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+            Konfirmasi sebagai akun sesi: <strong>{{ current_user.name }} (@{{ current_user.handle }})</strong> ({{ current_user.role }}).
           </div>
           <div>
-            <label for="confirmation_pin" class="block text-sm font-medium mb-1">
-              PIN Konfirmasi {% if claim.tx_mode == 'DIRECT_WALKIN' %}(4 digit dari layar kasir){% else %}(PIN resmi aplikasi){% endif %}
-            </label>
-            <input id="confirmation_pin" name="confirmation_pin" required inputmode="text" maxlength="12" autocomplete="off"
-                   placeholder="{% if claim.tx_mode == 'DIRECT_WALKIN' %}mis. 7319{% else %}PIN yang sama seperti di aplikasi{% endif %}"
-                   {% if claim.handshake_status == 'EXPIRED' %}disabled{% endif %}
-                   class="w-full border border-slate-300 rounded-xl px-3 py-3 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
-            <p class="text-[11px] text-slate-400 mt-1">Langkah ke-2 handshake: PIN benar mengubah blok menjadi CONFIRMED_MINTED &amp; mencatat bukti ke Solana Devnet.</p>
+            <label for="confirmation_pin" class="block text-sm font-medium mb-1">PIN Konfirmasi</label>
+            <input id="confirmation_pin" name="confirmation_pin" type="text" required autocomplete="one-time-code"
+                   placeholder="Masukkan PIN konfirmasi"
+                   class="w-full border border-slate-300 rounded-xl px-3 py-3 text-lg tracking-widest font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            <p class="text-[11px] text-slate-400 mt-1">Salah PIN 5x akan mengunci klaim ini.</p>
           </div>
-          <button type="submit" {% if claim.handshake_status == 'EXPIRED' %}disabled{% endif %}
-                  class="w-full bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-semibold rounded-xl py-3 transition">
-            Konfirmasi &amp; Klaim {{ claim.token_amount }} POD
+          <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 rounded-xl">
+            Konfirmasi &amp; Selesaikan Handshake
           </button>
+          {% elif current_user %}
+          <div class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+            Anda login sebagai <strong>@{{ current_user.handle }}</strong> ({{ current_user.role }}), tetapi klaim ini untuk role <strong>{{ claim.role }}</strong>. Logout lalu login dengan akun yang sesuai.
+          </div>
+          <a href="/logout" class="inline-block w-full text-center bg-slate-900 hover:bg-slate-700 text-white font-bold py-3 rounded-xl">Logout</a>
+          {% else %}
+          <div class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            Untuk konfirmasi klaim, Anda harus login dulu dengan akun <strong>{{ claim.role }}</strong>.
+          </div>
+          <a href="/?next=/claim/{{ claim.claim_code }}" class="inline-block w-full text-center bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 rounded-xl">Login untuk Konfirmasi</a>
+          {% endif %}
         </form>
         {% endif %}
       </div>

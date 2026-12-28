@@ -644,6 +644,8 @@ class TestWebApp(PodTestBase):
         self.http = TestClient(create_app(db_path=self.db, solana_client=client))
 
     def _create_delivery_api(self, **over):
+        # API mutasi butuh sesi merchant.
+        self._login_demo_merchant()
         payload = {"tx_mode": "DELIVERY_APP", "platform": "GoFood",
                    "order_id": "GF-WEB-1", "pickup_pin": "4821", "amount_idr": 50_000}
         payload.update(over)
@@ -721,37 +723,42 @@ class TestWebApp(PodTestBase):
         self.assertEqual(body["split"], {"customer": 26, "courier": 15, "merchant": 7, "protocol": 2})
         self.assertEqual(body["order"]["handshake_status"], "AWAITING_HANDSHAKE")
 
-        # Halaman klaim konsumen: pilih akun + PIN + split + milestone
+        # Halaman klaim konsumen: anonim melihat prompt login (hardening), bukan form PIN bebas.
+        self.http.post("/logout", follow_redirects=False)
         page = self.http.get(f"/claim/{cust_code}")
         self.assertEqual(page.status_code, 200)
-        for needle in ('name="user_id"', 'name="confirmation_pin"', "Dual Milestone",
-                       "TERKUNCI", "26 POD", "15 POD"):
+        for needle in ("Dual Milestone", "TERKUNCI", "26 POD", "15 POD", "Login untuk Konfirmasi"):
             self.assertIn(needle, page.text)
+        self.assertNotIn('name="user_id"', page.text)
         self.assertIn("Kurir", page.text)
 
-        # PIN salah via API dan form
-        sari_id = self.demo_customer()["id"]
+        # Login sebagai customer (sesi wajib untuk konfirmasi API).
+        self.http.post("/login", data={"user_id": self.demo_customer()["id"]}, follow_redirects=False)
+
+        # PIN salah via API
         wrong = self.http.post(f"/api/claims/{cust_code}/confirm",
-                               json={"user_id": sari_id, "confirmation_pin": "0000"})
+                               json={"confirmation_pin": "0000"})
         self.assertEqual(wrong.status_code, 400)
 
         ok = self.http.post(f"/api/claims/{cust_code}/confirm",
-                            json={"user_id": sari_id, "confirmation_pin": "4821"})
+                            json={"confirmation_pin": "4821"})
         self.assertEqual(ok.status_code, 200)
         self.assertTrue(ok.json()["minted"])
         self.assertEqual(ok.json()["claim"]["status"], "locked")
 
         again = self.http.post(f"/api/claims/{cust_code}/confirm",
-                               json={"user_id": sari_id, "confirmation_pin": "4821"})
+                               json={"confirmation_pin": "4821"})
         self.assertEqual(again.status_code, 409)
 
-        # Kurir mengonfirmasi sesudah minting
-        cour = self.http.post(f"/claim/{cour_code}", data={
-            "user_id": self.demo_courier()["id"], "confirmation_pin": "4821"})
+        # Kurir mengonfirmasi sesudah minting (harus login sebagai kurir).
+        self.http.post("/logout", follow_redirects=False)
+        self.http.post("/login", data={"user_id": self.demo_courier()["id"]}, follow_redirects=False)
+        cour = self.http.post(f"/claim/{cour_code}", data={"confirmation_pin": "4821"})
         self.assertEqual(cour.status_code, 200)
         self.assertIn("@kurir_andi", cour.text)
 
     def test_api_walkin_and_min_amount(self):
+        self._login_demo_merchant()
         too_small = self.http.post("/api/orders", json={
             "tx_mode": "DIRECT_WALKIN", "amount_idr": 5_000})
         self.assertEqual(too_small.status_code, 400)
@@ -768,21 +775,24 @@ class TestWebApp(PodTestBase):
     def test_explorer_lists_confirmed_block_with_solscan_link(self):
         created = self._create_delivery_api(order_id="GF-EXP-1")
         cust = created.json()["customer_claim"]["claim_code"]
+        self.http.post("/logout", follow_redirects=False)
+        self.http.post("/login", data={"user_id": self.demo_customer()["id"]}, follow_redirects=False)
         self.http.post(f"/api/claims/{cust}/confirm",
-                       json={"user_id": self.demo_customer()["id"], "confirmation_pin": "4821"})
+                       json={"confirmation_pin": "4821"})
 
         page = self.http.get("/explorer")
         self.assertEqual(page.status_code, 200)
         self.assertIn("GF-EXP-1", page.text)
         self.assertIn("CONFIRMED_MINTED", page.text)
         self.assertIn("Prev Hash", page.text)
-        self.assertIn("solscan.io/tx/", page.text)
-        self.assertIn("cluster=devnet", page.text)
+        # Mode offline/simulated => harus jujur tampil SIMULATED_FALLBACK (bukan on-chain confirmed).
+        self.assertIn("SIMULATED_FALLBACK", page.text)
+        self.assertNotIn("ONCHAIN_CONFIRMED", page.text)
         self.assertIn("26 POD", page.text)
 
         api = self.http.get("/api/explorer").json()
         self.assertEqual(len(api["blocks"]), 1)
-        self.assertTrue(api["blocks"][0]["solscan_url"].endswith("?cluster=devnet"))
+        self.assertEqual(api["blocks"][0]["chain_sync_status"], "SIMULATED_FALLBACK")
         self.assertTrue(api["chain"]["valid"])
 
     def test_expired_claim_page_shows_expired(self):

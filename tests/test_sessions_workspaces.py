@@ -59,7 +59,7 @@ class WorkspaceBase(unittest.TestCase):
 
     def register(self, **over):
         data = {"full_name": "Dina Rahmawati", "username_or_phone": "dina_new",
-                "role": "customer", "shop_name": ""}
+                "role": "customer", "shop_name": "", "password": "pass123456"}
         data.update(over)
         return self.http.post("/register", data=data, follow_redirects=False)
 
@@ -116,7 +116,7 @@ class TestRegistration(WorkspaceBase):
     def test_register_duplicate_username_409(self):
         with self.assertRaises(UsernameTakenError):
             pod_service.register_user(self.db, full_name="Nama Duplikat",
-                                      username_or_phone="SARI", role="customer")
+                                      username_or_phone="SARI", role="customer", password='pass123456')
         resp = self.register(username_or_phone="sari")
         self.assertEqual(resp.status_code, 409)
         self.assertIn("sudah terdaftar", resp.text)
@@ -126,7 +126,7 @@ class TestRegistration(WorkspaceBase):
         self.assertEqual(self.register(role="hacker").status_code, 400)
         with self.assertRaises(ValidationError):
             pod_service.register_user(self.db, full_name=" ", username_or_phone="valid_name",
-                                      role="customer")
+                                      role="customer", password='pass123456')
 
     def test_wallets_unique_per_user(self):
         users = pod_service.list_users(self.db)
@@ -215,13 +215,14 @@ class TestLoginGuards(WorkspaceBase):
     def test_api_register_and_login(self):
         resp = self.http.post("/api/register", json={
             "full_name": "Api User", "username_or_phone": "apiuser",
-            "role": "courier"})
+            "role": "courier", "password": "pass123456"})
         self.assertEqual(resp.status_code, 201)
         self.assertEqual(resp.json()["workspace"], "/courier")
         self.assertEqual(self.http.get("/api/me").json()["handle"], "apiuser")
         self.logout()
 
-        resp = self.http.post("/api/login", json={"user_id": self.user("sari")["id"]})
+        # login dengan password (hardening) juga didukung
+        resp = self.http.post("/api/login", json={"handle": "sari", "password": "demo123"})
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json()["workspace"], "/customer")
         self.assertIn("HttpOnly", resp.headers.get("set-cookie", ""))
@@ -347,8 +348,9 @@ class TestEndToEndThreePortals(WorkspaceBase):
         code = created["customer_claim"]["claim_code"]
         page = self.http.get(f"/claim/{code}")
         self.assertEqual(page.status_code, 200)
-        self.assertIn('name="confirmation_pin"', page.text)
-        # Tanpa sesi: tidak ada banner sesi, pilihan akun demo pertama. 
+        # Hardening: konfirmasi klaim butuh sesi login (tidak ada form PIN anonim).
+        self.assertNotIn('name="confirmation_pin"', page.text)
+        self.assertIn("Login untuk Konfirmasi", page.text)
         self.assertNotIn("dipilih otomatis", page.text)
 
 
