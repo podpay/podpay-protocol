@@ -330,8 +330,10 @@ boleh pernah ter-commit.
 | `POD_DB_PATH` | `data/pod_mvp.db` | Path database SQLite |
 | `POD_SOLANA_MODE` | `auto` | `auto` (coba Devnet) atau `offline`/`simulated` (tanpa jaringan) |
 | `POD_SOLANA_RPC_URL` | `https://api.devnet.solana.com` | Endpoint RPC Solana |
-| `PODPAY_SESSION_SECRET` | *(dev default)* | Secret penandatangan cookie sesi — **wajib diganti di produksi** |
+| `PODPAY_SESSION_SECRET` | *(auto-generate)* | Secret penandatangan cookie sesi. Jika kosong, PODPAY membuat secret acak 32-byte di `data/.session_secret` (gitignored). Set eksplisit di produksi. |
 | `PODPAY_COOKIE_SECURE` | *(kosong)* | Set `1` agar cookie sesi hanya dikirim via HTTPS |
+| `POD_DEMO_LOGIN` | *(default lokal/test: `1`)* | `1` menampilkan tombol login cepat akun demo. Default nonaktif di produksi (`PODPAY_ENV=production`) kecuali diset `1`. |
+| `PODPAY_ENV` | *(kosong)* | Set `production` untuk default demo-login nonaktif. |
 
 Tanpa jaringan sama sekali:
 
@@ -355,6 +357,17 @@ milestone, integrasi delivery, workspace, migrasi DB, dan `/explorer`:
 ```powershell
 python -m unittest discover -s tests -v
 ```
+
+---
+
+## Security Hardening (P0)
+
+- **Auth nyata:** registrasi/login butuh password/PIN (min. 6 karakter). Password disimpan sebagai hash `pbkdf2_sha256$...` (PBKDF2-HMAC-SHA256 + salt acak). Demo quick-login hanya saat `POD_DEMO_LOGIN=1`.
+- **Sesi:** cookie `podpay_session` HttpOnly SameSite=Lax, HMAC-SHA256 signed. Secret dinamis dari `PODPAY_SESSION_SECRET` atau `data/.session_secret`.
+- **API mutasi tertutup:** endpoint mutasi (`/api/orders`, `/api/merchant/integrations`, `/api/merchant/staking/topup`, `/api/courier/integrations`, `/api/claims/{code}/confirm`, form claim) wajib sesi terverifikasi + role cocok; `merchant_id`/`user_id` dari payload diabaikan. Tanpa sesi => 401, role salah => 403.
+- **Klaim aman:** `claim_code` 128-bit (`secrets.token_hex(16)`), wrong-PIN tracking dengan lockout setelah 5 percobaan.
+- **Hash/cap:** Unified Chained Hash v2 canonical JSON (deterministik), verifikasi kompatibel untuk v1/legacy; `MAX_SUPPLY_POD = 100,000,000` enforced.
+- **Konfirmasi atomik:** lock `BEGIN IMMEDIATE` sebelum panggilan Solana untuk mencegah double-confirm/double-tx paralel. Status rantai jujur: `ONCHAIN_CONFIRMED` (Devnet tx nyata) vs `SIMULATED_FALLBACK` (simulasi/offline/fallback) ditampilkan di PODPAY Scan.
 
 ---
 
