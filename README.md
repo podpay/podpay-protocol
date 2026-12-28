@@ -410,6 +410,34 @@ pod-protocol/
 
 ---
 
+## Keputusan Strategis Tokenomics & Keamanan Ekonomi
+
+Keputusan berikut **diabadikan sebagai arah arsitektur produksi/mainnet** (MVP saat ini tetap Devnet/off-chain sesuai bagian fitur di atas).
+
+### 1. Identitas Resmi Token (Token-2022 / Mainnet)
+- **Name:** PODPAY
+- **Ticker:** `$POD`
+- **Standar target:** SPL **Token-2022** (Solana) saat fase produksi/mainnet.
+- **Suplai:** batas maksimal terprogram (**Max Hard Cap**, target desain: **100.000.000 POD**) — tanpa mint di luar aturan protokol.
+- **Alokasi pendiri:** **0%** (tanpa pre-mine / alokasi pribadi pendiri). Suplai hanya lahir dari **Mint-on-PoD**.
+
+### 2. Pertahanan Anti-Gestun / Anti-Wash Trading (Era Komersial/Mainnet)
+- **Dynamic Oracle Minting:** pada era komersial/Mainnet, pencetakan `$POD` dihitung **proporsional terhadap nilai USD/IDR pasar saat itu** (oracle harga), **bukan rasio jumlah koin tetap** — sehingga nilai mint mengikuti nilai ekonomi riil.
+- **Cash-In Protocol Fee:** setiap transaksi memerlukan **biaya protokol tunai nyata** (cash-in fee) yang masuk ke kas protokol.
+- **Batas wajar transaksi Walk-In:** nominal/volume Walk-In dibatasi secara wajar (anti-abuse) sesuai kebijakan risiko.
+- **Hasil keamanan ekonomi:** kombinasi ini membuat transaksi fiktif/gestun/wash trading selalu **rugi secara matematis (Negative EV)** di level harga berapa pun (biaya + batas + mint proporsional menghilangkan keuntungan putaran).
+
+### 3. Strategi Likuiditas 2 Tahap (Two-Stage Liquidity Rollout)
+- **Tahap 1 — Akumulasi suplai & utilitas (tanpa trading bebas):** fokus akumulasi suplai dan utilitas voucher/loyalti warung (**1 POD = Rp 1.000 nilai acuan internal**). **Trading bebas tidak dibuka** saat suplai masih kecil untuk mencegah volatilitas/serangan likuiditas dini.
+- **Tahap 2 — Locked Liquidity Pool (DEX Solana):** porsi **Kas Protokol (3%–8%)** yang terakumulasi otomatis dialokasikan untuk membuka **locked liquidity pool di DEX Solana** setelah cadangan suplai & kas protokol mencapai ambang likuiditas yang sehat.
+
+### 4. 3-Tier Account Recovery Logic (Fase Produksi)
+- **Lapisan 1 (Cepat):** OTP HP/Email + **PIN 6-digit**.
+- **Lapisan 2 (Sosial/Guardian):** Kontak Darurat / Guardian dengan **cooling period** (penundaan aman) sebelum pemulihan.
+- **Lapisan 3 (Self-custody):** **Ekspor kunci dompet mandiri** (user memegang kendali penuh).
+
+---
+
 ## Roadmap Pengembangan
 
 - [x] **Fase 1 — MVP:** PoD Hash, staking kuota harian, mint-on-PoD terkunci, Solana Memo Devnet

@@ -465,7 +465,7 @@ klaim & URL tetap tercetak sebagai teks bila CDN tak terjangkau.
   rahasia sesaat). Produksi: simpan hanya HMAC/PIN-hash + secret server,
   file Dynamic PIN walk-in lewat kanal aman, dan rate-limit percobaan PIN
   konfirmasi (saat ini PIN salah hanya ditolak, boleh dicoba lagi —
-  jendela 3/60 menit membatasinya).
+  jendela 30/60 menit membatasinya).
 * Login demo cepat (dan pendaftaran) belum memakai password — siapa pun
   yang memegang perangkat dapat mengklik akun demo atau memilih akun lain
   di form klaim. Produksi: password ter-hash (argon2/bcrypt) atau wallet
@@ -482,7 +482,33 @@ klaim & URL tetap tercetak sebagai teks bila CDN tak terjangkau.
   berkala, indexer rekonsiliasi signature simulasi → asli.
 * Satu merchant demo ter-seed (`merchants.id=1` ↔ `@tokodemo`).
 
-## 10. Menjalankan & Menguji
+## 10. Tokenomics & Keamanan Ekonomi (Keputusan Strategis, Roadmap Produksi)
+
+Keputusan berikut diabadikan sebagai arah arsitektur fase produksi/mainnet (MVP saat ini: Devnet/off-chain).
+
+### 10.1 Identitas Resmi Token (Token-2022 / Mainnet)
+- **Name:** PODPAY
+- **Ticker:** `$POD`
+- **Standar target:** SPL **Token-2022** (Solana) pada fase produksi/mainnet.
+- **Max Hard Cap (suplai terprogram):** target desain **100.000.000 POD** (batas maksimal; tidak ada mint di luar aturan protokol).
+- **Alokasi pendiri:** **0%** (tanpa pre-mine / alokasi pribadi pendiri). Suplai hanya lahir dari **Mint-on-PoD**.
+
+### 10.2 Pertahanan Anti-Gestun / Anti-Wash Trading (Era Komersial/Mainnet)
+- **Dynamic Oracle Minting:** pada era komersial/Mainnet, pencetakan `$POD` dihitung **proporsional terhadap nilai USD/IDR pasar saat itu** (oracle harga), **bukan rasio jumlah koin tetap** — nilai mint mengikuti nilai ekonomi riil.
+- **Cash-In Protocol Fee:** setiap transaksi memerlukan **biaya protokol tunai nyata** (cash-in fee) ke kas protokol.
+- **Batas wajar transaksi Walk-In:** nominal/volume Walk-In dibatasi secara wajar (anti-abuse) sesuai kebijakan risiko.
+- **Hasil (Negative EV):** kombinasi oracle-mint proporsional + cash-in fee + batas wajar membuat transaksi fiktif/gestun/wash trading selalu **rugi secara matematis (Negative EV)** di level harga berapa pun.
+
+### 10.3 Strategi Likuiditas 2 Tahap (Two-Stage Liquidity Rollout)
+- **Tahap 1 — Akumulasi suplai & utilitas (tanpa trading bebas):** fokus akumulasi suplai dan utilitas voucher/loyalti warung (**1 POD = Rp 1.000 nilai acuan internal**). **Trading bebas tidak dibuka** saat suplai masih kecil (mencegah volatilitas/serangan likuiditas dini).
+- **Tahap 2 — Locked Liquidity Pool (DEX Solana):** porsi **Kas Protokol (3%–8%)** yang terakumulasi otomatis dialokasikan untuk membuka **locked liquidity pool di DEX Solana** setelah cadangan suplai & kas protokol mencapai ambang likuiditas yang sehat.
+
+### 10.4 3-Tier Account Recovery Logic (Fase Produksi)
+- **Lapisan 1 (Cepat):** OTP HP/Email + **PIN 6-digit**.
+- **Lapisan 2 (Sosial/Guardian):** Kontak Darurat / Guardian dengan **cooling period** (penundaan aman) sebelum pemulihan.
+- **Lapisan 3 (Self-custody):** **Ekspor kunci dompet mandiri** (user memegang kendali penuh).
+
+## 11. Menjalankan & Menguji
 
 ```powershell
 cd C:\pod-protocol
@@ -497,4 +523,4 @@ integrasi delivery demo sudah aktif) → buat transaksi DELIVERY_APP di
 `/merchant` cukup dengan Order ID + PIN + nominal dari aplikasi → QR Konsumen dibuka dengan sesi
 `@sari` (tab Konsumen) → masukkan PIN yang sama di `/customer` (atau QR)
 → CONFIRMED_MINTED → lihat di `/explorer`. Untuk DIRECT_WALKIN, masukkan
-4 digit Dynamic PIN dari layar kasir sebelum countdown 3 menit habis.
+4 digit Dynamic PIN dari layar kasir sebelum countdown 30 menit habis.
