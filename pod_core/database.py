@@ -489,6 +489,39 @@ def _ensure_walkin_pin_unique_index(conn: sqlite3.Connection) -> None:
     )
 
 
+def _ensure_handshake_status_check_constraint(conn: sqlite3.Connection) -> None:
+    """Pastikan CHECK constraint handshake_status mencakup CONFIRMATION_RESERVED.
+
+    DB lama yang dibuat sebelum cb820df mungkin memiliki CHECK constraint
+    tanpa CONFIRMATION_RESERVED (karena _migrate_legacy dilewati bila
+    PODPAY_WALKIN sudah ada di schema). bila constraint lama terdeteksi,
+    rebuild tabel pod_orders dengan skema baru agar status
+    CONFIRMATION_RESERVED bisa disimpan saat two-phase confirm_claim.
+    """
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='pod_orders'"
+    ).fetchone()
+    if not row:
+        return
+    sql = row[0] or ""
+    if "CONFIRMATION_RESERVED" in sql:
+        return  # sudah baru
+    # Rebuild pod_orders dengan skema baru (UPDATE CHECK constraint)
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(pod_orders)").fetchall()]
+    col_list = ", ".join(cols)
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute("DROP TABLE IF EXISTS pod_orders_new")
+        conn.execute(f"CREATE TABLE pod_orders_new ({_POD_ORDERS_COLUMNS})")
+        conn.execute(
+            f"INSERT INTO pod_orders_new ({col_list}) SELECT {col_list} FROM pod_orders"
+        )
+        conn.execute("DROP TABLE pod_orders")
+        conn.execute("ALTER TABLE pod_orders_new RENAME TO pod_orders")
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+
 # Outlet demo untuk merchant bawaan (id=1) agar kasir demo langsung bisa
 # bertransaksi delivery. Merchant yang mendaftar sendiri mulai dari nol
 # (semua platform nonaktif) dan mengaktifkannya dari kartu Integrasi.
@@ -633,6 +666,7 @@ def init_db(db_path: str | Path | None = None) -> Path:
         if "user_id" in _column_names(conn, "claims"):
             conn.execute(USER_INDEX_DDL)
         _ensure_walkin_pin_unique_index(conn)
+        _ensure_handshake_status_check_constraint(conn)
         _init_supply_ledger(conn)
 
         if conn.execute("SELECT COUNT(*) FROM merchants").fetchone()[0] == 0:

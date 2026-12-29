@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Error - PODPAY{% endblock %}
+
+{% block content %}
+<main class="min-h-screen flex items-center justify-center px-4 py-8 bg-slate-50">
+  <div class="w-full max-w-md">
+    <div class="bg-white rounded-3xl shadow-sm p-8 text-center">
+      <div class="bg-red-50 border border-red-200 rounded-2xl p-6 mb-6">
+        <p class="text-4xl font-extrabold text-red-600 mb-2">&#x1F6A7;</p>
+        <h1 class="font-bold text-xl text-slate-900 mb-2">Terjadi Kesalahan Server</h1>
+        <p class="text-sm text-slate-600 mb-4">
+          Maaf, terjadi kesalahan internal yang tidak terduga. Tim PODPAY telah
+          mencatat masalah ini untuk ditindaklanjuti.
+        </p>
+        <div class="bg-slate-100 border border-slate-200 rounded-xl p-4 mb-6 text-left">
+          <p class="text-[10px] font-bold text-slate-500 uppercase mb-1">Error Reference Code</p>
+          <p class="font-mono font-bold text-slate-900 text-sm">{{ error_id }}</p>
+          {% if error_message %}
+          <p class="text-[10px] font-bold text-slate-500 uppercase mt-3 mb-1">Detail</p>
+          <p class="text-sm text-slate-600 break-all">{{ error_message }}</p>
+          {% endif %}
+        </div>
+        <div class="flex gap-3 justify-center">
+          <a href="/" class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold px-5 py-2.5 rounded-xl">Kembali ke Beranda</a>
+          <a href="/explorer" class="bg-slate-200 hover:bg-slate-300 text-slate-700 text-sm font-bold px-5 py-2.5 rounded-xl">PODPAY Scan</a>
+        </div>
+      </div>
+      <p class="text-[11px] text-slate-400">Detail error lengkap telah dicatat ke <code class="font-mono">data/error.log</code> dengan kode referensi di atas.</p>
+    </div>
+  </div>
+</main>
+{% endblock %}

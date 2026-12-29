@@ -29,8 +29,10 @@ import hmac
 import json
 import os
 import secrets
+import traceback
 import uuid
 import time
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, Form, Request
@@ -57,6 +59,79 @@ from pod_core.pod_service import (
 from pod_core.solana_client import SolanaProofClient
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+
+# ---------------------------------------------------------------------------
+# Error Logger — catat exception tak terduga ke data/error.log
+# ---------------------------------------------------------------------------
+ERROR_LOG_DIR = Path(__file__).resolve().parent / "data"
+ERROR_LOG_FILE = ERROR_LOG_DIR / "error.log"
+ERROR_LOG_MAX_BYTES = 5 * 1024 * 1024  # 5 MB
+WIB_OFFSET = timedelta(hours=7)
+
+
+def _wib_now() -> str:
+    """Timestamp WIB (UTC+7) ISO-8601."""
+    return (datetime.now(timezone.utc) + WIB_OFFSET).strftime("%Y-%m-%d %H:%M:%S") + " WIB"
+
+
+def _rotate_log_if_needed() -> None:
+    """Putar file log bila melebihi 5 MB."""
+    if not ERROR_LOG_FILE.exists():
+        return
+    if ERROR_LOG_FILE.stat().st_size < ERROR_LOG_MAX_BYTES:
+        return
+    # Rotate: error.log -> error.log.1 (hapus .1 yang lama jika ada)
+    rotated = ERROR_LOG_DIR / "error.log.1"
+    if rotated.exists():
+        rotated.unlink()
+    ERROR_LOG_FILE.rename(rotated)
+
+
+def log_error(
+    exc: Exception,
+    request: Request | None = None,
+    user: dict | None = None,
+) -> str:
+    """Catat exception ke data/error.log dan kembalikan Error Reference Code.
+
+    Format tiap entri:
+      [WIB timestamp] REF=<kode_referensi> URL=<url> METHOD=<method>
+      USER=<handle|role|anonim> EXC=<type>: <message>
+      <full traceback>
+    """
+    _rotate_log_if_needed()
+    ERROR_LOG_DIR.mkdir(parents=True, exist_ok=True)
+
+    ref = uuid.uuid4().hex[:12]
+    url = str(request.url) if request else "-"
+    method = request.method if request else "-"
+    if user:
+        user_str = f"{user.get('handle','?')}|{user.get('role','?')}"
+    else:
+        user_str = "anonim|anonim"
+
+    tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    entry = (
+        f"[{_wib_now()}] REF={ref} URL={url} METHOD={method} "
+        f"USER={user_str} EXC={type(exc).__name__}: {exc}\n"
+        f"{tb}\n"
+        f"{'-' * 60}\n"
+    )
+    with open(ERROR_LOG_FILE, "a", encoding="utf-8") as f:
+        f.write(entry)
+    return ref
+
+
+def read_last_errors(limit: int = 50) -> list[str]:
+    """Baca entri error terbaru dari data/error.log."""
+    if not ERROR_LOG_FILE.exists():
+        return []
+    with open(ERROR_LOG_FILE, "r", encoding="utf-8") as f:
+        content = f.read()
+    entries = [e.strip() for e in content.split("-" * 60) if e.strip()]
+    return entries[-limit:]
+
+
 
 SESSION_COOKIE = "podpay_session"
 SESSION_TTL_SECONDS = 7 * 24 * 3600
@@ -1128,6 +1203,37 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
     def explorer_api(limit: int = 100):
         return {"blocks": pod_service.list_explorer_blocks(resolved_db, limit=limit),
                 "chain": pod_service.verify_chain(resolved_db)}
+
+    # ------------------------------------------------------------------
+    # Global exception handler — catat error tak terduga ke data/error.log
+    # ------------------------------------------------------------------
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception):
+        user = current_user(request)
+        ref = log_error(exc, request=request, user=user)
+        if request.url.path.startswith("/api/"):
+            return JSONResponse(
+                {"detail": "Terjadi kesalahan internal server.",
+                 "error_id": ref},
+                status_code=500,
+            )
+        return templates.TemplateResponse(
+            request, "error.html",
+            {"request": request, "error_id": ref,
+             "error_message": str(exc)},
+            status_code=500,
+        )
+
+    # ------------------------------------------------------------------
+    # Endpoint admin/lokal: baca log error terakhir (untuk audit)
+    # ------------------------------------------------------------------
+    @app.get("/api/admin/error-log")
+    def error_log_api(limit: int = 50):
+        # Endpoint audit lokal untuk membaca log error terakhir.
+        # Batasi akses di reverse proxy/produksi bila diperlukan.
+        entries = read_last_errors(limit=limit)
+        return {"error_log": entries, "count": len(entries),
+                "log_file": str(ERROR_LOG_FILE)}
 
     return app
 
