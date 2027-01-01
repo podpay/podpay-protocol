@@ -2008,22 +2008,137 @@ def _order_dict(conn: sqlite3.Connection, row: sqlite3.Row, with_claims: bool = 
     return order
 
 
-def list_today_orders(db_path: str | Path, merchant_id: int = 1) -> list[dict]:
-    """Riwayat order hari ini (UTC), terbaru lebih dulu; sapu expiry dulu."""
-    exp = expire_stale_orders(db_path)
-    _ = exp  # efek samping disengaja: status handshake selalu terkini
+WIB_TZ = timezone(timedelta(hours=7))
+
+
+def _wib_day_start_utc_iso(now_dt: datetime) -> str:
+    """Awal hari WIB (00:00:00 WIB) dalam format ISO UTC (mis. kemarin 17:00:00+00:00)."""
+    wib_now = now_dt.astimezone(WIB_TZ)
+    wib_start = wib_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return wib_start.astimezone(timezone.utc).isoformat()
+
+
+def list_pending_orders(
+    db_path: str | Path, merchant_id: int = 1, *, now: datetime | None = None,
+) -> list[dict]:
+    """Semua order AWAITING_HANDSHAKE milik merchant (tidak pernah hilang karena ganti hari)."""
+    now_dt = _now(now)
+    expire_stale_orders(db_path, now=now_dt)
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT * FROM pod_orders
+            WHERE merchant_id = ? AND handshake_status = 'AWAITING_HANDSHAKE'
+            ORDER BY block_number DESC, id DESC
+            """,
+            (int(merchant_id),),
+        ).fetchall()
+        return [_order_dict(conn, r, with_claims=True) for r in rows]
+    finally:
+        conn.close()
+
+
+def list_today_orders(
+    db_path: str | Path, merchant_id: int = 1, *, now: datetime | None = None,
+) -> list[dict]:
+    """Riwayat order hari ini (WIB, UTC+7) + semua order yang masih pending, terbaru lebih dulu."""
+    now_dt = _now(now)
+    expire_stale_orders(db_path, now=now_dt)
+    day_start_utc = _wib_day_start_utc_iso(now_dt)
     conn = connect(db_path)
     try:
         _ensure_daily_quota(conn, merchant_id)
         rows = conn.execute(
             """
             SELECT * FROM pod_orders
-            WHERE merchant_id = ? AND substr(created_at, 1, 10) = ?
+            WHERE merchant_id = ?
+              AND (created_at >= ? OR handshake_status = 'AWAITING_HANDSHAKE')
             ORDER BY block_number DESC, id DESC
             """,
-            (merchant_id, today_utc()),
+            (int(merchant_id), day_start_utc),
         ).fetchall()
         return [_order_dict(conn, r, with_claims=True) for r in rows]
+    finally:
+        conn.close()
+
+
+def list_recent_orders(
+    db_path: str | Path, merchant_id: int = 1, limit: int = 15, *, now: datetime | None = None,
+) -> list[dict]:
+    """Riwayat order terbaru milik merchant lintas hari (fallback agar tidak pernah terasa hilang)."""
+    now_dt = _now(now)
+    expire_stale_orders(db_path, now=now_dt)
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT * FROM pod_orders
+            WHERE merchant_id = ?
+            ORDER BY block_number DESC, id DESC
+            LIMIT ?
+            """,
+            (int(merchant_id), int(limit)),
+        ).fetchall()
+        return [_order_dict(conn, r, with_claims=True) for r in rows]
+    finally:
+        conn.close()
+
+
+def get_merchant_live_orders_status(
+    db_path: str | Path,
+    *,
+    merchant_id: int,
+    watch_order_ids: list[int] | None = None,
+    now: datetime | None = None,
+) -> dict:
+    """Status ringkas order milik merchant untuk polling auto-confirm & notif suara kasir."""
+    now_dt = _now(now)
+    expire_stale_orders(db_path, now=now_dt)
+    ids = [int(i) for i in (watch_order_ids or []) if str(i).isdigit()]
+    conn = connect(db_path)
+    try:
+        watched: list[dict] = []
+        if ids:
+            placeholders = ",".join("?" for _ in ids)
+            rows = conn.execute(
+                f"""
+                SELECT * FROM pod_orders
+                WHERE merchant_id = ? AND id IN ({placeholders})
+                ORDER BY id DESC
+                """,
+                [int(merchant_id), *ids],
+            ).fetchall()
+            for r in rows:
+                o = _order_dict(conn, r, with_claims=True)
+                claims = o.get("claims") or []
+                merchant_pod = sum(c["token_amount"] for c in claims if c["role"] == ROLE_MERCHANT)
+                total_pod = sum(c["token_amount"] for c in claims)
+                customer_handle = None
+                for c in claims:
+                    if c["role"] == ROLE_CUSTOMER and c.get("user_handle"):
+                        customer_handle = c["user_handle"]
+                        break
+                watched.append({
+                    "id": o["id"],
+                    "block_number": o["block_number"],
+                    "order_id": o["order_id"],
+                    "tx_mode": o["tx_mode"],
+                    "amount_idr": o["amount_idr"],
+                    "handshake_status": o["handshake_status"],
+                    "merchant_pod": merchant_pod,
+                    "total_pod": total_pod,
+                    "customer_handle": customer_handle,
+                })
+
+        pending_cnt = conn.execute(
+            "SELECT COUNT(*) FROM pod_orders WHERE merchant_id = ? AND handshake_status = 'AWAITING_HANDSHAKE'",
+            (int(merchant_id),),
+        ).fetchone()[0]
+        return {
+            "watched": watched,
+            "pending_count": int(pending_cnt),
+        }
     finally:
         conn.close()
 

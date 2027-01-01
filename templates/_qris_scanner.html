@@ -1,0 +1,125 @@
+<!-- Pemindai QR Layar Penuh Gaya QRIS (dibagikan oleh /courier dan /customer) -->
+<style>
+  #qris-fullscreen-modal {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    overflow: hidden !important;
+    background: #000000 !important;
+  }
+  #qr-reader-fullscreen {
+    position: absolute !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: none !important;
+    overflow: hidden !important;
+  }
+  #qr-reader-fullscreen > div {
+    position: absolute !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+  }
+  #qr-reader-fullscreen video {
+    position: absolute !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    object-fit: cover !important;
+  }
+  #qr-reader-fullscreen #qr-shaded-region,
+  #qr-reader-fullscreen img {
+    display: none !important;
+  }
+  @keyframes podpayLaser {
+    0% { top: 10%; opacity: 0.35; }
+    50% { top: 88%; opacity: 1; }
+    100% { top: 10%; opacity: 0.35; }
+  }
+  .qris-laser-line {
+    animation: podpayLaser 2.2s ease-in-out infinite;
+  }
+</style>
+
+<div class="mb-4 border border-slate-200 rounded-2xl p-4 bg-slate-50">
+  <div class="flex flex-wrap items-center gap-2">
+    <button type="button" id="qr-scan-start" class="inline-flex items-center gap-2 {{ scanner_btn_class | default('bg-indigo-600 hover:bg-indigo-700') }} text-white text-sm font-bold px-4 py-2.5 rounded-xl shadow-xs transition">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 8V6a2 2 0 012-2h2M4 16v2a2 2 0 002 2h2m8-16h2a2 2 0 012 2v2m-4 12h2a2 2 0 002-2v-2M7 12h10"/></svg>
+      Scan QR (Layar Penuh)
+    </button>
+    <label class="inline-flex items-center gap-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-sm font-bold px-4 py-2.5 rounded-xl cursor-pointer transition">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+      Upload Galeri
+      <input type="file" id="qr-file-input" accept="image/*" class="hidden" />
+    </label>
+    <span id="qr-scan-status" class="text-xs text-slate-500">Arahkan kamera ke QR kasir PODPAY.</span>
+  </div>
+  <div id="qr-file-helper" class="hidden"></div>
+</div>
+
+<!-- Modal Kamera Layar Penuh ala QRIS -->
+<div id="qris-fullscreen-modal" class="fixed inset-0 z-[9999] bg-black hidden select-none" role="dialog" aria-modal="true" aria-label="Pemindai QR PODPAY">
+  <!-- Layer 0: Kamera Full-Bleed (terpisah dari flex UI agar inline style library tidak mendorong overlay) -->
+  <div class="absolute inset-0 w-full h-full overflow-hidden bg-black z-0">
+    <div id="qr-reader-fullscreen"></div>
+  </div>
+
+  <!-- Layer 1: UI Overlay QRIS (Header + Viewfinder Transparan + Dock Bawah) -->
+  <div class="relative z-10 w-full h-full flex flex-col justify-between pointer-events-none">
+    <!-- Top Bar -->
+    <div class="relative z-20 pointer-events-auto flex items-center justify-between px-4 pt-4 pb-5 bg-gradient-to-b from-black/75 via-black/35 to-transparent">
+      <div class="flex items-center gap-2.5">
+        <img src="/static/favicon-192x192.png" alt="PODPAY" class="w-8 h-8 object-contain" />
+        <div>
+          <p class="text-white font-extrabold text-sm leading-tight">Scan QR PODPAY</p>
+          <p class="text-[11px] text-slate-200 leading-tight">Konfirmasi Handshake &amp; Klaim POD</p>
+        </div>
+      </div>
+      <button type="button" id="qris-close-btn" aria-label="Tutup kamera" class="w-10 h-10 rounded-full bg-black/40 hover:bg-black/60 text-white border border-white/25 flex items-center justify-center text-2xl font-bold backdrop-blur">
+        ×
+      </button>
+    </div>
+
+    <!-- Center QRIS Viewfinder (lubang transparan menembus kamera live di belakangnya) -->
+    <div class="flex-1 flex flex-col items-center justify-center px-6">
+      <div class="relative w-64 h-64 sm:w-72 sm:h-72 rounded-3xl shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]">
+        <span class="absolute top-0 left-0 w-10 h-10 border-t-4 border-l-4 border-emerald-400 rounded-tl-2xl"></span>
+        <span class="absolute top-0 right-0 w-10 h-10 border-t-4 border-r-4 border-emerald-400 rounded-tr-2xl"></span>
+        <span class="absolute bottom-0 left-0 w-10 h-10 border-b-4 border-l-4 border-emerald-400 rounded-bl-2xl"></span>
+        <span class="absolute bottom-0 right-0 w-10 h-10 border-b-4 border-r-4 border-emerald-400 rounded-br-2xl"></span>
+        <div class="qris-laser-line absolute left-4 right-4 h-0.5 bg-gradient-to-r from-transparent via-emerald-400 to-transparent shadow-[0_0_12px_rgba(52,211,153,0.95)]"></div>
+      </div>
+      <p id="qris-modal-hint" class="mt-5 text-xs font-semibold px-3.5 py-1.5 rounded-full bg-black/60 text-slate-100 backdrop-blur">
+        Posisikan QR PODPAY di dalam kotak
+      </p>
+    </div>
+
+    <!-- Bottom Action Dock (Upload Galeri + Nyalakan Flash + Watermark Powered by POD-PROTOCOL) -->
+    <div class="relative z-20 pointer-events-auto px-5 pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-black/85 via-black/55 to-transparent">
+      <div class="max-w-xs mx-auto grid grid-cols-2 gap-3">
+        <label class="flex flex-col items-center justify-center gap-1.5 py-3 px-3 rounded-2xl bg-white/15 hover:bg-white/25 text-white border border-white/25 backdrop-blur cursor-pointer transition">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+          <span class="text-xs font-bold">Upload Galeri</span>
+          <input type="file" id="qris-modal-file-input" accept="image/*" class="hidden" />
+        </label>
+
+        <button type="button" id="qris-flash-btn" class="flex flex-col items-center justify-center gap-1.5 py-3 px-3 rounded-2xl bg-white/15 hover:bg-white/25 text-white border border-white/25 backdrop-blur transition">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+          <span id="qris-flash-label" class="text-xs font-bold">Flash</span>
+        </button>
+      </div>
+
+      <div class="mt-4 text-center">
+        <p class="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-slate-300/90">
+          <span>Powered by</span>
+          <strong class="text-white font-extrabold tracking-widest">POD-PROTOCOL</strong>
+        </p>
+      </div>
+    </div>
+  </div>
+</div>

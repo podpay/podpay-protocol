@@ -529,7 +529,9 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
                 for i in pod_service.list_integrations(resolved_db, merchant["id"])
                 if i["is_active"]
             ],
+            "pending_orders": pod_service.list_pending_orders(resolved_db, merchant["id"]),
             "today_orders": pod_service.list_today_orders(resolved_db, merchant["id"]),
+            "recent_orders": pod_service.list_recent_orders(resolved_db, merchant["id"], limit=15),
             "result": result,
             "error": error,
             "success": success,
@@ -537,7 +539,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             **referral_context(user),
         }
 
-    def courier_context(request: Request, *, error=None, success=None):
+    def courier_context(request: Request, *, error=None, success=None, claim_code: str = ""):
         user = current_user(request)
         integrations = (
             pod_service.list_courier_integrations(resolved_db, user["id"]) if user else []
@@ -552,10 +554,11 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             "active_driver_platforms": [i["platform_name"] for i in integrations if i["is_active"]],
             "error": error,
             "success": success,
+            "claim_code": claim_code,
             **referral_context(user),
         }
 
-    def customer_context(request: Request, *, error=None, success=None):
+    def customer_context(request: Request, *, error=None, success=None, confirmed_pod: int | None = None, claim_code: str = ""):
         user = current_user(request)
         return {
             "request": request,
@@ -566,10 +569,12 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             "vouchers": pod_service.VOUCHER_CATALOG,
             "error": error,
             "success": success,
+            "confirmed_pod": confirmed_pod,
+            "claim_code": claim_code,
             **referral_context(user),
         }
 
-    def claim_context(request: Request, claim_code: str, *, user_id=None, error=None, success=None):
+    def claim_context(request: Request, claim_code: str, *, user_id=None, error=None, success=None, confirmed_pod: int | None = None):
         data = pod_service.claim_page_data(resolved_db, claim_code, user_id=user_id)
         return {
             "request": request,
@@ -577,6 +582,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             "current_user": current_user(request),
             "error": error,
             "success": success,
+            "confirmed_pod": confirmed_pod,
         }
 
     def order_result_json(request: Request, result: dict) -> dict:
@@ -1020,6 +1026,25 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
         except (ValidationError, MerchantNotFoundError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=_error_status(exc))
 
+    @app.get("/api/merchant/orders/live-status")
+    def merchant_orders_live_status_api(request: Request, ids: str = ""):
+        user = current_user(request)
+        if user is None:
+            return JSONResponse({"detail": "Autentikasi wajib."}, status_code=401)
+        if user["role"] != "merchant":
+            return JSONResponse({"detail": "Khusus role merchant."}, status_code=403)
+        own_merchant = pod_service.get_merchant_for_user(resolved_db, user["id"])
+        if own_merchant is None:
+            return JSONResponse({"detail": "Profil merchant tidak ditemukan."}, status_code=404)
+        watch_ids = [
+            int(tok) for tok in str(ids or "").split(",") if tok.strip().isdigit()
+        ][:20]
+        return pod_service.get_merchant_live_orders_status(
+            resolved_db,
+            merchant_id=own_merchant["id"],
+            watch_order_ids=watch_ids,
+        )
+
     # ------------------------------------------------------------------
     # Ruang Kerja Kurir (/courier) — guard: courier
     # ------------------------------------------------------------------
@@ -1054,12 +1079,12 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
         except ClaimNotFoundError as exc:
             return templates.TemplateResponse(
                 request, "courier.html",
-                courier_context(request, error=str(exc)), status_code=404,
+                courier_context(request, error=str(exc), claim_code=claim_code.strip()), status_code=404,
             )
         except (AlreadyClaimedError, ValidationError, HandshakeExpiredError, UserNotFoundError, PinLockedError) as exc:
             return templates.TemplateResponse(
                 request, "courier.html",
-                courier_context(request, error=str(exc)), status_code=_error_status(exc),
+                courier_context(request, error=str(exc), claim_code=claim_code.strip()), status_code=_error_status(exc),
             )
         claim = outcome["claim"]
         success = (
@@ -1136,12 +1161,12 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
         except ClaimNotFoundError as exc:
             return templates.TemplateResponse(
                 request, "customer.html",
-                customer_context(request, error=str(exc)), status_code=404,
+                customer_context(request, error=str(exc), claim_code=claim_code.strip()), status_code=404,
             )
         except (AlreadyClaimedError, ValidationError, HandshakeExpiredError, UserNotFoundError, PinLockedError) as exc:
             return templates.TemplateResponse(
                 request, "customer.html",
-                customer_context(request, error=str(exc)), status_code=_error_status(exc),
+                customer_context(request, error=str(exc), claim_code=claim_code.strip()), status_code=_error_status(exc),
             )
         claim = outcome["claim"]
         success = (
@@ -1150,7 +1175,8 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             f"Token tetap TERKUNCI sampai Dual Milestone terpenuhi."
         )
         return templates.TemplateResponse(
-            request, "customer.html", customer_context(request, success=success)
+            request, "customer.html",
+            customer_context(request, success=success, confirmed_pod=claim["token_amount"]),
         )
 
     # ------------------------------------------------------------------
@@ -1238,7 +1264,10 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             success = f"Klaim tercatat ke {user['name']} (@{user['handle']})."
         return templates.TemplateResponse(
             request, "claim.html",
-            claim_context(request, claim_code, user_id=user["id"], success=success),
+            claim_context(
+                request, claim_code, user_id=user["id"], success=success,
+                confirmed_pod=claim["token_amount"] if outcome["minted"] else None,
+            ),
         )
 
     # ------------------------------------------------------------------

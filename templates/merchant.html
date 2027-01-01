@@ -52,7 +52,19 @@
         <div class="h-full {% if merchant.persen_terpakai >= 90 %}bg-red-500{% elif merchant.persen_terpakai >= 70 %}bg-amber-500{% else %}bg-emerald-500{% endif %} rounded-full" style="width: {{ merchant.persen_terpakai }}%"></div>
       </div>
     </div>
+    <div class="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs">
+      <button type="button" id="sound-toggle-btn" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition">
+        🔔 Suara Koin POD: Aktif
+      </button>
+      <button type="button" id="sound-test-btn" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-full font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition">
+        🔊 Tes Suara Koin
+      </button>
+      <span id="live-poll-indicator" class="ml-auto text-[11px] text-slate-400"></span>
+    </div>
   </section>
+
+  <!-- Banner Notifikasi Live (muncul otomatis saat Handshake 2 selesai) -->
+  <div id="live-confirm-banner" class="hidden" role="status" aria-live="assertive"></div>
 
   <!-- Kasir Utama & Hasil QR (langsung di bagian atas agar cepat dipakai kasir) -->
   <div class="grid md:grid-cols-5 gap-5 items-start">
@@ -120,7 +132,7 @@
     <!-- Hasil handshake -->
     <section class="md:col-span-3 space-y-5">
       {% if result %}
-      <div id="hasil-pod" class="bg-white rounded-2xl shadow-sm border-2 border-indigo-200 p-5">
+      <div id="hasil-pod" data-order-id="{{ result.order.id }}" data-status="{{ result.order.handshake_status }}" class="bg-white rounded-2xl shadow-sm border-2 border-indigo-200 p-5">
         <div class="flex flex-wrap items-center gap-2 mb-3">
           <h2 class="font-bold text-lg text-indigo-900">Blok #{{ result.order.block_number }} Dibuat — Tahap 1</h2>
           <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">{{ result.order.handshake_status }}</span>
@@ -153,20 +165,50 @@
         </div>
 
         <div class="grid {% if result.courier_claim %}sm:grid-cols-2{% else %}sm:grid-cols-1{% endif %} gap-4">
-          <div class="border border-slate-200 rounded-2xl p-4 text-center">
-            <p class="font-bold">QR Konsumen (Konfirmasi)</p>
+          <div class="border border-slate-200 rounded-2xl p-4 text-center bg-gradient-to-b from-slate-50 to-white">
+            <div class="inline-flex items-center gap-1.5 text-[11px] font-extrabold tracking-wide uppercase text-slate-700 bg-white border border-slate-200 rounded-full px-3 py-1 shadow-xs">
+              <img src="/static/favicon-192x192.png" alt="PODPAY" class="w-4 h-4 object-contain" />
+              <span>PODPAY · {{ merchant.nama_toko }}</span>
+            </div>
+            <p class="font-bold mt-2">QR Konsumen (Konfirmasi)</p>
             <p class="text-2xl font-extrabold text-indigo-700 my-1">{{ result.customer_claim.token_amount }} <span class="text-sm">POD</span></p>
-            <div id="qr-customer" data-url="{{ result.customer_claim_url }}" class="flex justify-center min-h-[176px]"></div>
-            <p class="font-mono font-bold mt-2">{{ result.customer_claim.claim_code }}</p>
-            <p class="text-[11px] break-all text-slate-500">{{ result.customer_claim_url }}</p>
+            <div class="inline-flex items-center justify-center bg-white p-2 rounded-2xl border border-slate-200 shadow-xs my-1">
+              <div id="qr-customer"
+                   data-url="{{ result.customer_claim_url }}"
+                   data-shop="{{ merchant.nama_toko }}"
+                   data-label="QR Konsumen · {{ result.customer_claim.token_amount }} POD"
+                   data-code="{{ result.customer_claim.claim_code }}"
+                   data-order="{{ result.order.order_id }}"
+                   class="w-[196px] h-[196px] flex items-center justify-center"></div>
+            </div>
+            <p class="font-mono font-bold text-xs sm:text-sm mt-2 break-all">{{ result.customer_claim.claim_code }}</p>
+            <p class="text-[11px] break-all text-slate-500 mt-0.5">{{ result.customer_claim_url }}</p>
+            <button type="button" data-download-qr="qr-customer" class="mt-3 inline-flex items-center gap-1.5 bg-slate-900 hover:bg-slate-700 text-white text-xs font-bold px-4 py-2 rounded-xl transition">
+              Unduh Gambar QR (PNG)
+            </button>
           </div>
           {% if result.courier_claim %}
-          <div class="border border-slate-200 rounded-2xl p-4 text-center">
-            <p class="font-bold">QR Kurir</p>
+          <div class="border border-slate-200 rounded-2xl p-4 text-center bg-gradient-to-b from-slate-50 to-white">
+            <div class="inline-flex items-center gap-1.5 text-[11px] font-extrabold tracking-wide uppercase text-slate-700 bg-white border border-slate-200 rounded-full px-3 py-1 shadow-xs">
+              <img src="/static/favicon-192x192.png" alt="PODPAY" class="w-4 h-4 object-contain" />
+              <span>PODPAY · {{ merchant.nama_toko }}</span>
+            </div>
+            <p class="font-bold mt-2">QR Kurir</p>
             <p class="text-2xl font-extrabold text-emerald-700 my-1">{{ result.courier_claim.token_amount }} <span class="text-sm">POD</span></p>
-            <div id="qr-courier" data-url="{{ result.courier_claim_url }}" class="flex justify-center min-h-[176px]"></div>
-            <p class="font-mono font-bold mt-2">{{ result.courier_claim.claim_code }}</p>
-            <p class="text-[11px] break-all text-slate-500">{{ result.courier_claim_url }}</p>
+            <div class="inline-flex items-center justify-center bg-white p-2 rounded-2xl border border-slate-200 shadow-xs my-1">
+              <div id="qr-courier"
+                   data-url="{{ result.courier_claim_url }}"
+                   data-shop="{{ merchant.nama_toko }}"
+                   data-label="QR Kurir · {{ result.courier_claim.token_amount }} POD"
+                   data-code="{{ result.courier_claim.claim_code }}"
+                   data-order="{{ result.order.order_id }}"
+                   class="w-[196px] h-[196px] flex items-center justify-center"></div>
+            </div>
+            <p class="font-mono font-bold text-xs sm:text-sm mt-2 break-all">{{ result.courier_claim.claim_code }}</p>
+            <p class="text-[11px] break-all text-slate-500 mt-0.5">{{ result.courier_claim_url }}</p>
+            <button type="button" data-download-qr="qr-courier" class="mt-3 inline-flex items-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold px-4 py-2 rounded-xl transition">
+              Unduh Gambar QR (PNG)
+            </button>
           </div>
           {% endif %}
         </div>
@@ -179,9 +221,41 @@
       </div>
       {% endif %}
 
+      {% if pending_orders %}
+      <section id="pending-orders" data-pending-ids="{% for o in pending_orders %}{{ o.id }}{% if not loop.last %},{% endif %}{% endfor %}" class="bg-amber-50 border-2 border-amber-300 rounded-2xl shadow-sm p-5">
+        <div class="flex items-center justify-between gap-2 mb-3">
+          <h2 class="font-extrabold text-amber-950">Menunggu Konfirmasi Pembeli (Pending · {{ pending_orders | length }})</h2>
+          <span class="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-amber-200 text-amber-900">Aktif</span>
+        </div>
+        <ul class="space-y-2.5">
+          {% for o in pending_orders %}
+          <li class="bg-white border border-amber-200 rounded-xl p-3.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-900 text-white">#{{ o.block_number }}</span>
+              <span class="font-bold text-sm">{{ o.order_id }}</span>
+              <span class="text-sm font-semibold text-indigo-700">Rp{{ o.amount_idr | idr }}</span>
+              {% if o.tx_mode == 'DIRECT_WALKIN' %}<span class="text-xs font-mono font-extrabold px-2 py-0.5 rounded-lg bg-indigo-100 text-indigo-800">PIN: {{ o.pickup_pin }}</span>{% endif %}
+              <span class="ml-auto text-[11px] text-amber-800 font-semibold">Batas: {{ o.expires_at | wib }}</span>
+            </div>
+            <div class="mt-2 flex flex-wrap items-center gap-2">
+              <a href="/merchant?created_order_id={{ o.id }}" class="text-xs font-bold inline-flex items-center gap-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl px-3.5 py-2 transition">
+                Buka Barcode / QR &amp; PIN →
+              </a>
+              {% for c in o.claims if c.claim_code %}
+              <a href="/claim/{{ c.claim_code }}" class="text-[11px] font-semibold px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200">
+                Link {{ 'Konsumen' if c.role == 'customer' else 'Kurir' }} ({{ c.token_amount }} POD)
+              </a>
+              {% endfor %}
+            </div>
+          </li>
+          {% endfor %}
+        </ul>
+      </section>
+      {% endif %}
+
       <section class="bg-white rounded-2xl shadow-sm p-5">
         <div class="flex items-center justify-between mb-3">
-          <h2 class="font-bold">Riwayat Order Hari Ini ({{ today_orders | length }})</h2>
+          <h2 class="font-bold">Riwayat Order Hari Ini · WIB ({{ today_orders | length }})</h2>
           <a href="/explorer" class="text-xs font-semibold text-indigo-700">Buka PODPAY Scan →</a>
         </div>
         {% if today_orders %}
@@ -217,7 +291,24 @@
           {% endfor %}
         </ul>
         {% else %}
-        <p class="text-sm text-slate-400">Belum ada order hari ini.</p>
+        <p class="text-sm text-slate-400">Belum ada order hari ini (WIB).</p>
+        {% endif %}
+
+        {% if recent_orders and (recent_orders | length) > (today_orders | length) %}
+        <details class="mt-4 pt-3 border-t border-slate-100">
+          <summary class="cursor-pointer text-xs font-bold text-indigo-700 hover:underline">Lihat Riwayat Order Terbaru Sebelumnya ({{ recent_orders | length }} terakhir)</summary>
+          <ul class="divide-y divide-slate-100 mt-2">
+            {% for o in recent_orders %}
+            <li class="py-2.5 text-xs flex flex-wrap items-center gap-2">
+              <span class="font-bold text-slate-700">#{{ o.block_number }}</span>
+              <span class="font-semibold">{{ o.order_id }}</span>
+              <span class="text-slate-600">Rp{{ o.amount_idr | idr }}</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold {% if o.handshake_status == 'CONFIRMED_MINTED' %}bg-emerald-100 text-emerald-800{% elif o.handshake_status == 'EXPIRED' %}bg-red-100 text-red-700{% else %}bg-amber-100 text-amber-800{% endif %}">{{ o.handshake_status }}</span>
+              <span class="ml-auto text-slate-400">{{ o.created_at | wib }}</span>
+            </li>
+            {% endfor %}
+          </ul>
+        </details>
         {% endif %}
       </section>
     </section>
@@ -291,6 +382,64 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script>
 (function () {
+  // Render QR dengan logo hitam-putih PODPAY (kontur putih tipis mengikuti bentuk logo ala WhatsApp, tanpa kotak/list bulat)
+  // MENYATU ke dalam 1 gambar PNG, sehingga klik kanan -> Open Image in New Tab / Save Image tetap membawa logo.
+  var qrLogoBw = new Image();
+  qrLogoBw.src = "/static/qr-logo-bw.png?v=2";
+
+  function buildBakedQr(el, url) {
+    var tmp = document.createElement("div");
+    tmp.style.display = "none";
+    document.body.appendChild(tmp);
+    try {
+      new QRCode(tmp, { text: url, width: 280, height: 280, correctLevel: QRCode.CorrectLevel.H });
+    } catch (e) {
+      document.body.removeChild(tmp);
+      el.innerHTML = '<p class="text-xs text-slate-500 self-center">Buka tautan di bawah kartu ini untuk klaim.</p>';
+      return;
+    }
+
+    function compose() {
+      var qrSource = tmp.querySelector("canvas") || tmp.querySelector("img");
+      if (!qrSource) {
+        if (tmp.parentNode) document.body.removeChild(tmp);
+        return;
+      }
+      var pad = 12;
+      var qrSize = 280;
+      var c = document.createElement("canvas");
+      c.width = qrSize + pad * 2;
+      c.height = qrSize + pad * 2;
+      var ctx = c.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(qrSource, pad, pad, qrSize, qrSize);
+      ctx.imageSmoothingEnabled = true;
+
+      if (qrLogoBw.complete && qrLogoBw.naturalWidth > 0) {
+        // Tanpa kotak putih besar: kontur putih tipis sudah menyatu pada PNG transparan (gaya QR WhatsApp)
+        var logoSize = 74;
+        ctx.drawImage(qrLogoBw, (c.width - logoSize) / 2, (c.height - logoSize) / 2, logoSize, logoSize);
+      }
+
+      var finalImg = document.createElement("img");
+      finalImg.src = c.toDataURL("image/png");
+      finalImg.alt = "QR PODPAY";
+      finalImg.className = "w-[196px] h-[196px] block";
+      el.innerHTML = "";
+      el.appendChild(finalImg);
+      if (tmp.parentNode) document.body.removeChild(tmp);
+    }
+
+    if (qrLogoBw.complete && qrLogoBw.naturalWidth > 0) {
+      setTimeout(compose, 30);
+    } else {
+      qrLogoBw.addEventListener("load", function () { setTimeout(compose, 30); });
+      qrLogoBw.addEventListener("error", function () { setTimeout(compose, 30); });
+    }
+  }
+
   var targets = [
     { id: "qr-customer" },
     { id: "qr-courier" }
@@ -299,11 +448,72 @@
     var el = document.getElementById(t.id);
     if (!el) return;
     var url = el.getAttribute("data-url") || "";
-    try {
-      new QRCode(el, { text: url, width: 176, height: 176, correctLevel: QRCode.CorrectLevel.M });
-    } catch (e) {
-      el.innerHTML = '<p class="text-xs text-slate-500 self-center">Buka tautan di bawah kartu ini untuk klaim.</p>';
-    }
+    buildBakedQr(el, url);
+  });
+
+  // Unduh kartu QR berlogo PODPAY hitam-putih sebagai PNG (gaya kartu QRIS mini untuk WA/cetak thermal).
+  document.querySelectorAll("[data-download-qr]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var targetId = btn.getAttribute("data-download-qr");
+      var el = document.getElementById(targetId);
+      if (!el) return;
+      var qrImg = el.querySelector("img");
+      if (!qrImg || !qrImg.complete) return;
+
+      var shop = el.getAttribute("data-shop") || "PODPAY";
+      var label = el.getAttribute("data-label") || "QR PODPAY";
+      var code = el.getAttribute("data-code") || "";
+      var orderId = el.getAttribute("data-order") || "order";
+
+      var card = document.createElement("canvas");
+      card.width = 440;
+      card.height = 560;
+      var ctx = card.getContext("2d");
+
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, card.width, card.height);
+      ctx.strokeStyle = "#e2e8f0";
+      ctx.lineWidth = 4;
+      ctx.strokeRect(2, 2, card.width - 4, card.height - 4);
+
+      ctx.fillStyle = "#0f172a";
+      ctx.fillRect(0, 0, card.width, 86);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 24px system-ui, -apple-system, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("PODPAY", card.width / 2, 38);
+      ctx.fillStyle = "#cbd5e1";
+      ctx.font = "600 14px system-ui, -apple-system, sans-serif";
+      ctx.fillText(shop.slice(0, 36), card.width / 2, 64);
+
+      ctx.fillStyle = "#312e81";
+      ctx.font = "bold 18px system-ui, -apple-system, sans-serif";
+      ctx.fillText(label, card.width / 2, 122);
+
+      // Gambar QR yang sudah menyatu dengan logo hitam-putih
+      var qrSize = 304;
+      var qrX = (card.width - qrSize) / 2;
+      var qrY = 132;
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
+      ctx.imageSmoothingEnabled = true;
+
+      ctx.fillStyle = "#0f172a";
+      ctx.font = "bold 13px monospace";
+      ctx.fillText(code, card.width / 2, 462);
+      ctx.fillStyle = "#64748b";
+      ctx.font = "12px system-ui, -apple-system, sans-serif";
+      ctx.fillText("Order: " + orderId, card.width / 2, 488);
+      ctx.fillStyle = "#475569";
+      ctx.font = "600 12px system-ui, -apple-system, sans-serif";
+      ctx.fillText("Scan QR untuk konfirmasi & klaim poin PODPAY", card.width / 2, 522);
+
+      var link = document.createElement("a");
+      var safeOrder = orderId.replace(/[^A-Za-z0-9_-]/g, "_");
+      link.download = "PODPAY-" + safeOrder + "-" + targetId + ".png";
+      link.href = card.toDataURL("image/png");
+      link.click();
+    });
   });
 
   // Toggle field aplikasi vs walk-in sesuai mode terpilih.
@@ -335,6 +545,165 @@
       if (diff <= 0) { cd.textContent = "EXPIRED"; }
     }
     tick(); setInterval(tick, 1000);
+  }
+
+  // =========================================================================
+  // Live Auto-Confirm, Auto-Close QR, Suara Koin Khas PODPAY & Notifikasi
+  // =========================================================================
+  var soundBtn = document.getElementById("sound-toggle-btn");
+  var testBtn = document.getElementById("sound-test-btn");
+  var pollIndicator = document.getElementById("live-poll-indicator");
+  var podSound = window.PODPAYSound;
+
+  function renderSoundBtn() {
+    if (!soundBtn || !podSound) return;
+    if (podSound.isEnabled()) {
+      soundBtn.textContent = "🔔 Suara Koin POD: Aktif";
+      soundBtn.className = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition";
+    } else {
+      soundBtn.textContent = "🔕 Suara Koin POD: Mati";
+      soundBtn.className = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full font-semibold bg-slate-100 text-slate-600 border border-slate-200 hover:bg-slate-200 transition";
+    }
+  }
+  renderSoundBtn();
+
+  if (soundBtn && podSound) {
+    soundBtn.addEventListener("click", function () {
+      podSound.setEnabled(!podSound.isEnabled());
+      renderSoundBtn();
+    });
+  }
+
+  function fmtIdr(n) {
+    return Number(n || 0).toLocaleString("id-ID");
+  }
+
+  if (testBtn && podSound) {
+    testBtn.addEventListener("click", function () {
+      podSound.setEnabled(true);
+      renderSoundBtn();
+      podSound.playCoinBell(true);
+      podSound.showPopup(
+        "Handshake Sukses!",
+        "Order Rp50.000 terkonfirmasi · Masuk +12 POD ke toko",
+        { badge: "+12 POD" }
+      );
+      podSound.sendNotification(
+        "PODPAY — Handshake Sukses!",
+        "Masuk +12 POD ke akun toko Anda."
+      );
+    });
+  }
+
+  // Kumpulkan semua order pending yang perlu dipantau secara live
+  var hasilEl = document.getElementById("hasil-pod");
+  var openOrderId = (hasilEl && hasilEl.getAttribute("data-status") === "AWAITING_HANDSHAKE")
+    ? parseInt(hasilEl.getAttribute("data-order-id") || "0", 10)
+    : 0;
+  var pendingSec = document.getElementById("pending-orders");
+  var pendingIds = [];
+  if (pendingSec && pendingSec.getAttribute("data-pending-ids")) {
+    pendingSec.getAttribute("data-pending-ids").split(",").forEach(function (s) {
+      var n = parseInt(s.trim(), 10);
+      if (n > 0) pendingIds.push(n);
+    });
+  }
+  if (openOrderId > 0 && pendingIds.indexOf(openOrderId) === -1) {
+    pendingIds.push(openOrderId);
+  }
+
+  var handledIds = {};
+  var pollTimer = null;
+
+  function showConfirmedAndAutoClose(item) {
+    if (podSound) {
+      podSound.notifySuccess(
+        "Handshake Sukses!",
+        "Blok #" + item.block_number + " · Rp" + fmtIdr(item.amount_idr) + " terkonfirmasi",
+        { badge: "+" + item.merchant_pod + " POD", duration: 5500 }
+      );
+    }
+
+    var secs = 4;
+    if (hasilEl && openOrderId === item.id) {
+      hasilEl.innerHTML =
+        '<div class="text-center py-6 space-y-2">' +
+          '<p class="text-emerald-700 font-extrabold text-lg">✓ Order #' + item.block_number + ' Selesai (+' + item.merchant_pod + ' POD)</p>' +
+          '<p class="text-xs text-slate-500">Menutup layar QR otomatis dalam <strong id="autoclose-sec">' + secs + '</strong> detik...</p>' +
+          '<a href="/merchant" class="inline-block mt-1 bg-slate-900 hover:bg-slate-700 text-white text-xs font-bold px-4 py-2 rounded-xl">Tutup Sekarang</a>' +
+        '</div>';
+    }
+    var secEl = document.getElementById("autoclose-sec");
+    var cdTimer = setInterval(function () {
+      secs -= 1;
+      if (secEl) secEl.textContent = String(Math.max(0, secs));
+      if (secs <= 0) {
+        clearInterval(cdTimer);
+        window.location.href = "/merchant";
+      }
+    }, 1000);
+  }
+
+  function showExpiredAndAutoClose(item) {
+    var secs = 4;
+    var html =
+      '<div class="bg-amber-50 border-2 border-amber-300 rounded-2xl p-5 text-center space-y-2">' +
+        '<h2 class="text-lg font-extrabold text-amber-900">Waktu Handshake Habis (EXPIRED)</h2>' +
+        '<p class="text-xs text-amber-800">Order ' + item.order_id + ' (Rp' + fmtIdr(item.amount_idr) + ') kedaluwarsa. Kuota harian Anda otomatis dikembalikan.</p>' +
+        '<p class="text-xs text-amber-700">Menyegarkan halaman dalam <strong id="autoclose-sec">' + secs + '</strong> detik...</p>' +
+        '<a href="/merchant" class="inline-block bg-slate-900 text-white text-xs font-bold px-4 py-2 rounded-xl">Kembali ke Kasir</a>' +
+      '</div>';
+    if (hasilEl && openOrderId === item.id) {
+      hasilEl.className = "";
+      hasilEl.innerHTML = html;
+      var secEl = document.getElementById("autoclose-sec");
+      var cdTimer = setInterval(function () {
+        secs -= 1;
+        if (secEl) secEl.textContent = String(Math.max(0, secs));
+        if (secs <= 0) {
+          clearInterval(cdTimer);
+          window.location.href = "/merchant";
+        }
+      }, 1000);
+    } else {
+      window.location.href = "/merchant";
+    }
+  }
+
+  function pollPendingStatus() {
+    if (!pendingIds.length) return;
+    fetch("/api/merchant/orders/live-status?ids=" + encodeURIComponent(pendingIds.join(",")), {
+      credentials: "same-origin",
+      headers: { "Accept": "application/json" }
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data || !Array.isArray(data.watched)) return;
+        for (var i = 0; i < data.watched.length; i++) {
+          var item = data.watched[i];
+          if (handledIds[item.id]) continue;
+          if (item.handshake_status === "CONFIRMED_MINTED") {
+            handledIds[item.id] = true;
+            if (pollTimer) clearInterval(pollTimer);
+            if (pollIndicator) pollIndicator.textContent = "✓ Handshake terkonfirmasi!";
+            showConfirmedAndAutoClose(item);
+            return;
+          }
+          if (item.handshake_status === "EXPIRED") {
+            handledIds[item.id] = true;
+            if (pollTimer) clearInterval(pollTimer);
+            if (pollIndicator) pollIndicator.textContent = "Order kedaluwarsa";
+            showExpiredAndAutoClose(item);
+            return;
+          }
+        }
+      })
+      .catch(function () {});
+  }
+
+  if (pendingIds.length > 0) {
+    if (pollIndicator) pollIndicator.textContent = "● Memantau status Handshake 2 otomatis...";
+    pollTimer = setInterval(pollPendingStatus, 3000);
   }
 })();
 </script>

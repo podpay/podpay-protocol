@@ -727,7 +727,7 @@ class TestWebApp(PodTestBase):
         self.http.post("/logout", follow_redirects=False)
         page = self.http.get(f"/claim/{cust_code}")
         self.assertEqual(page.status_code, 200)
-        for needle in ("Dual Milestone", "TERKUNCI", "26 POD", "15 POD", "Login untuk Konfirmasi"):
+        for needle in ("Dual Milestone", "Tabungan Poin Loyalitas", "26 POD", "15 POD", "Login untuk Konfirmasi"):
             self.assertIn(needle, page.text)
         self.assertNotIn('name="user_id"', page.text)
         self.assertIn("Kurir", page.text)

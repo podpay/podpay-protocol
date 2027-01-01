@@ -1,152 +1,216 @@
 {% extends "base.html" %}
-{% block title %}Klaim & Akun — PODPAY{% endblock %}
+{% block title %}Konfirmasi PIN &amp; Klaim — PODPAY{% endblock %}
 
 {% block content %}
-<main class="min-h-screen flex items-start sm:items-center justify-center px-4 py-8">
-  <div class="w-full max-w-md">
+<main class="min-h-screen flex items-start sm:items-center justify-center px-4 py-6">
+  <div class="w-full max-w-md space-y-3">
+
+    {% if current_user %}
+    <div class="flex items-center justify-between">
+      <a href="{{ '/' + current_user.role }}" class="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-700 hover:text-indigo-900 bg-white border border-slate-200 rounded-xl px-3 py-2 shadow-xs">
+        ← Kembali ke Ruang Kerja
+      </a>
+      <span class="text-xs text-slate-500">@{{ current_user.handle | mask_handle }}</span>
+    </div>
+    {% endif %}
 
     {% if not_found %}
     <div class="bg-white rounded-3xl shadow-sm p-8 text-center">
       <p class="text-4xl font-extrabold text-slate-300 mb-2">404</p>
       <h1 class="font-bold text-lg">Kode klaim tidak ditemukan</h1>
-      <p class="text-sm text-slate-500 mt-2">Kode <span class="font-mono font-semibold">{{ claim_code }}</span> tidak terdaftar. Minta QR baru ke kasir merchant.</p>
-      <a href="/" class="inline-block mt-5 text-sm font-semibold text-indigo-700">Kembali ke Kasir</a>
+      <p class="text-sm text-slate-500 mt-2">Kode <span class="font-mono font-semibold">{{ claim_code }}</span> tidak terdaftar. Minta QR baru ke kasir toko.</p>
+      <a href="{{ ('/' + current_user.role) if current_user else '/' }}" class="inline-block mt-5 text-sm font-bold text-indigo-700">Kembali</a>
     </div>
 
     {% else %}
     <div class="bg-white rounded-3xl shadow-sm overflow-hidden">
       <div class="bg-gradient-to-r from-indigo-600 to-emerald-600 text-white px-6 py-5">
-        <p class="text-[11px] uppercase tracking-widest opacity-80">PODPAY · 2-Step Handshake — Tahap 2</p>
-        <h1 class="text-xl font-bold mt-1">Klaim {% if claim.role == 'customer' %}Konsumen{% else %}Kurir{% endif %}</h1>
-        <p class="text-xs opacity-80 mt-0.5">{{ claim.nama_toko }} · {{ claim.platform }} · {{ claim.order_id }}</p>
+        <p class="text-[11px] uppercase tracking-widest opacity-85">PODPAY · Konfirmasi Penerimaan</p>
+        <h1 class="text-xl font-extrabold mt-0.5">{{ claim.nama_toko }}</h1>
+        <p class="text-xs opacity-90 mt-0.5">{{ claim.order_id }} · Rp{{ claim.amount_idr | idr }}</p>
         <p class="mt-2 flex flex-wrap gap-1.5">
-          <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/20">{{ claim.tx_mode }}</span>
           <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/20">Blok #{{ claim.block_number }}</span>
-          <span class="text-[10px] font-bold px-2 py-0.5 rounded-full {% if claim.handshake_status == 'CONFIRMED_MINTED' %}bg-emerald-400 text-emerald-950{% elif claim.handshake_status == 'EXPIRED' %}bg-red-400 text-red-950{% else %}bg-amber-300 text-amber-950{% endif %}">{{ claim.handshake_status }}</span>
-          {% if claim.handshake_status == 'AWAITING_HANDSHAKE' %}<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/20">Batas: {{ claim.expires_at }}</span>{% endif %}
+          <span class="text-[10px] font-bold px-2 py-0.5 rounded-full {% if claim.handshake_status == 'CONFIRMED_MINTED' %}bg-emerald-300 text-emerald-950{% elif claim.handshake_status == 'EXPIRED' %}bg-red-300 text-red-950{% else %}bg-white/25 text-white{% endif %}">
+            {% if claim.handshake_status == 'CONFIRMED_MINTED' %}Selesai · Terkonfirmasi{% elif claim.handshake_status == 'EXPIRED' %}Waktu Habis{% else %}Menunggu PIN{% endif %}
+          </span>
+          {% if claim.handshake_status == 'AWAITING_HANDSHAKE' and claim.expires_at %}
+          <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/20">Batas: {{ claim.expires_at | wib }}</span>
+          {% endif %}
         </p>
       </div>
 
       <div class="p-6">
-        {% if current_user %}
-        <div class="bg-indigo-50 border border-indigo-200 rounded-xl px-4 py-3 text-sm mb-4 flex flex-wrap items-center gap-2">
-          <p class="text-indigo-900">Anda masuk sebagai <strong>{{ current_user.name }} (@{{ current_user.handle }})</strong> · {{ current_user.role }}
-          {% if current_user.role == claim.role %}— akun ini <strong>dipilih otomatis</strong> untuk konfirmasi.{% else %}— peran sesi berbeda dari klaim ini ({{ claim.role }}); pilih akun yang sesuai di bawah atau ganti peran.{% endif %}</p>
-          <a href="{{ '/' + current_user.role }}" class="ml-auto font-bold text-indigo-700 underline">Ruang Kerja Saya</a>
-        </div>
-        {% endif %}
         {% if error %}
-        <div class="bg-red-50 border border-red-200 text-red-800 rounded-xl px-4 py-3 text-sm mb-4" role="alert">{{ error }}</div>
+        <div id="claim-error-alert" data-error-msg="{{ error }}" class="bg-red-50 border border-red-200 text-red-800 rounded-xl px-4 py-3 text-sm mb-4" role="alert">{{ error }}</div>
         {% endif %}
+        {% if confirmed_pod %}<span id="claim-confirm-trigger" data-confirmed-pod="{{ confirmed_pod }}" data-return-url="{{ ('/' + current_user.role) if current_user else '/' }}" class="hidden"></span>{% endif %}
         {% if success %}
-        <div class="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-4 py-3 text-sm mb-4" role="status">{{ success }}</div>
+        <div class="bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-2xl p-4 text-center space-y-2 mb-4" role="status">
+          <p class="font-extrabold text-base text-emerald-800">✓ Handshake Berhasil! +{{ confirmed_pod or claim.token_amount }} POD</p>
+          <p class="text-xs text-emerald-700">{{ success }}</p>
+          {% if current_user %}
+          <p class="text-xs font-semibold text-emerald-800 pt-1">Kembali ke Ruang Kerja Anda dalam <span id="return-sec">2</span> detik...</p>
+          <a href="{{ '/' + current_user.role }}" class="inline-block mt-1 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold px-5 py-2.5 rounded-xl">Kembali ke Ruang Kerja Sekarang →</a>
+          {% endif %}
+        </div>
         {% endif %}
 
         {% if claim.handshake_status == 'EXPIRED' %}
         <div class="bg-red-50 border border-red-200 text-red-800 rounded-xl px-4 py-3 text-sm mb-4" role="alert">
-          <strong>Handshake kedaluwarsa (EXPIRED).</strong> Blok ini orphaned — token tidak pernah ter-mint. Minta kasir membuat transaksi baru.
+          <strong>Waktu konfirmasi sudah kedaluwarsa (EXPIRED).</strong> Minta kasir membuat QR baru.
         </div>
         {% endif %}
 
-        <div class="text-center">
-          <p class="text-5xl font-extrabold text-indigo-700">{{ claim.token_amount }} <span class="text-lg font-bold text-slate-500">POD</span></p>
-          <p class="text-xs text-slate-400">bagianmu dari order Rp{{ claim.amount_idr | idr }} · {{ claim.claim_code }}</p>
-        </div>
-
-        <!-- Rincian split -->
-        <div class="mt-5 bg-slate-50 rounded-2xl p-4">
-          <p class="font-bold text-sm mb-2">Dynamic Mint Split — {{ claim.tx_mode }}</p>
-          <ul class="text-sm space-y-1.5">
-            {% for s in splits %}
-            <li class="flex items-center justify-between gap-2">
-              <span class="capitalize">{% if s.role == 'customer' %}Konsumen{% elif s.role == 'courier' %}Kurir{% elif s.role == 'merchant' %}Toko{% else %}Protokol{% endif %}</span>
-              <span class="text-xs text-slate-400 truncate">
-                {% if s.user_handle %}@{{ s.user_handle }}{% elif s.recipient_name_or_wallet %}{{ s.recipient_name_or_wallet }}{% else %}belum diklaim{% endif %}
-              </span>
-              <span class="font-semibold">{{ s.token_amount }} POD</span>
-            </li>
-            {% endfor %}
-          </ul>
-        </div>
-
-        <!-- Status token + progres milestone -->
-        <div class="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4">
-          <p class="flex items-center gap-2 font-bold text-amber-800">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
-            {% if claim.status == 'locked' %}Token: TERKUNCI (Locked){% else %}Token: TERBUKA (Unlocked){% endif %}
+        <!-- Nominal Poin POD yang Didapat -->
+        <div class="text-center pb-4 border-b border-slate-100">
+          <p class="text-xs font-semibold text-slate-500">Poin Reward Anda</p>
+          <p class="text-5xl font-extrabold text-indigo-700 mt-0.5">+{{ claim.token_amount }} <span class="text-lg font-bold text-slate-500">POD</span></p>
+          {% if claim.status == 'unlocked' or (progress and progress.eligible) %}
+          <p class="inline-flex items-center gap-1 mt-2 text-xs font-bold px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+            ✓ Target Loyalitas Terpenuhi · Poin Siap Pakai
           </p>
-          <p class="text-sm text-amber-700 mt-1.5"><span class="font-semibold">Syarat unlock:</span> {{ claim.unlock_requirement }}.</p>
-          {% if progress %}
-          <div class="mt-3 space-y-2.5 text-xs text-amber-900">
-            <div>
-              <div class="flex justify-between mb-0.5"><span>Milestone transaksi</span><span class="font-bold">{{ progress.tx_count }} / {{ progress.tx_target }}x</span></div>
-              <div class="h-2 bg-amber-100 rounded-full overflow-hidden"><div class="h-full bg-amber-500 rounded-full" style="width: {{ progress.tx_percent }}%"></div></div>
-            </div>
-            {% if progress.spend_target %}
-            <div>
-              <div class="flex justify-between mb-0.5"><span>Akumulasi belanja (Dual Milestone)</span><span class="font-bold">Rp{{ progress.total_spend_idr | idr }} / Rp{{ progress.spend_target | idr }}</span></div>
-              <div class="h-2 bg-amber-100 rounded-full overflow-hidden"><div class="h-full bg-amber-500 rounded-full" style="width: {{ progress.spend_percent }}%"></div></div>
-            </div>
-            {% endif %}
-            <div>
-              <div class="flex justify-between mb-0.5"><span>Alternatif waktu</span><span class="font-bold">{{ progress.days_since_issue }} / {{ progress.days_target }} hari</span></div>
-              <div class="h-2 bg-amber-100 rounded-full overflow-hidden"><div class="h-full bg-amber-400 rounded-full" style="width: {{ progress.days_percent }}%"></div></div>
-            </div>
-            <p class="text-[11px]">Akun terpilih: <strong>{% if selected_user %}{{ selected_user.name }} (@{{ selected_user.handle }}){% else %}—{% endif %}</strong>{% if progress.eligible %} · Milestone terpenuhi ✓{% endif %}</p>
-          </div>
+          {% else %}
+          <p class="inline-flex items-center gap-1 mt-2 text-xs font-semibold px-3 py-1 rounded-full bg-indigo-50 text-indigo-700">
+            Tabungan Poin Loyalitas · Aman di Akun Anda
+          </p>
           {% endif %}
         </div>
 
-        <dl class="mt-5 space-y-2 text-sm text-slate-600">
-          <div class="flex justify-between gap-3"><dt class="text-slate-400">Mode / Platform</dt><dd class="font-semibold text-right">{{ claim.tx_mode }}<br><span class="text-xs font-normal">{{ claim.platform }}</span></dd></div>
-          <div class="flex justify-between gap-3"><dt class="text-slate-400">Nominal order</dt><dd class="font-semibold">Rp{{ claim.amount_idr | idr }}</dd></div>
-          <div class="flex justify-between gap-3"><dt class="text-slate-400">PoD diterbitkan</dt><dd class="font-semibold">{{ claim.order_created_at }}</dd></div>
-          <div class="flex justify-between gap-3"><dt class="text-slate-400">Unified Hash</dt><dd class="font-mono text-[11px] break-all text-right max-w-[60%]" title="{{ claim.pod_hash }}">{{ claim.pod_hash[:24] }}…</dd></div>
-          {% if claim.solana_tx_sig %}
-          <div class="flex justify-between gap-3"><dt class="text-slate-400">Bukti Solana</dt><dd class="font-mono text-[11px] break-all text-right max-w-[60%]" title="{{ claim.solana_tx_sig }}">{{ claim.solana_tx_sig[:24] }}…{% if claim.solana_mode == 'simulated' %} (simulasi){% endif %}</dd></div>
-          {% endif %}
-        </dl>
-
+        <!-- Form Input PIN LANGSUNG DI ATAS (tanpa scroll panjang) -->
         {% if claim.recipient_name_or_wallet and claim.claimed_at %}
-        <div class="mt-6 rounded-2xl bg-slate-50 border border-slate-200 p-4 text-sm">
-          <p class="font-bold text-slate-700">Sudah dikonfirmasi ke akun</p>
-          <p class="text-slate-600 mt-1"><span class="font-semibold">{{ claim.recipient_name_or_wallet }}</span></p>
-          <p class="text-slate-400 text-xs mt-0.5">Pada {{ claim.claimed_at }} · Kode ini tidak dapat dikonfirmasi ulang.</p>
+        <div class="mt-5 rounded-2xl bg-slate-50 border border-slate-200 p-4 text-sm text-center">
+          <p class="font-bold text-slate-700">Sudah Dikonfirmasi</p>
+          <p class="text-slate-600 mt-0.5 font-semibold">{{ claim.recipient_name_or_wallet }}</p>
+          <p class="text-slate-400 text-xs mt-1">{{ claim.claimed_at | wib }}</p>
+          {% if current_user %}
+          <a href="{{ '/' + current_user.role }}" class="inline-block mt-3 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-5 py-2.5 rounded-xl">Kembali ke Ruang Kerja →</a>
+          {% endif %}
         </div>
-        {% else %}
-                <form method="post" action="/claim/{{ claim.claim_code }}" class="mt-6 space-y-3">
+        {% elif claim.handshake_status != 'EXPIRED' %}
+        <form method="post" action="/claim/{{ claim.claim_code }}" class="mt-5 space-y-3">
           {% if current_user and current_user.role == claim.role %}
-          <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
-            Konfirmasi sebagai akun sesi: <strong>{{ current_user.name }} (@{{ current_user.handle }})</strong> ({{ current_user.role }}).
-          </div>
           <div>
-            <label for="confirmation_pin" class="block text-sm font-medium mb-1">PIN Konfirmasi</label>
-            <input id="confirmation_pin" name="confirmation_pin" type="text" required autocomplete="one-time-code"
-                   placeholder="Masukkan PIN konfirmasi"
-                   class="w-full border border-slate-300 rounded-xl px-3 py-3 text-lg tracking-widest font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500" />
-            <p class="text-[11px] text-slate-400 mt-1">Salah PIN 5x akan mengunci klaim ini.</p>
+            <label for="confirmation_pin" class="block text-sm font-bold text-slate-700 mb-1.5">Masukkan PIN Konfirmasi</label>
+            <input id="confirmation_pin" name="confirmation_pin" type="text" inputmode="numeric" required autocomplete="one-time-code"
+                   placeholder="Masukkan PIN dari kasir / aplikasi"
+                   class="w-full border-2 border-indigo-200 rounded-xl px-4 py-3.5 text-center text-2xl tracking-[0.25em] font-mono font-bold focus:outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-200" />
+            <p class="text-[11px] text-slate-400 text-center mt-1.5">Akun penerima: <strong>{{ current_user.name }} (@{{ current_user.handle | mask_handle }})</strong></p>
           </div>
-          <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 rounded-xl">
-            Konfirmasi &amp; Selesaikan Handshake
+          <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold py-3.5 rounded-xl shadow-xs transition">
+            Konfirmasi &amp; Ambil +{{ claim.token_amount }} POD
           </button>
           {% elif current_user %}
           <div class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
-            Anda login sebagai <strong>@{{ current_user.handle }}</strong> ({{ current_user.role }}), tetapi klaim ini untuk role <strong>{{ claim.role }}</strong>. Logout lalu login dengan akun yang sesuai.
+            Anda login sebagai <strong>@{{ current_user.handle | mask_handle }}</strong> ({{ current_user.role }}), tetapi QR ini khusus peran <strong>{{ claim.role }}</strong>.
           </div>
-          <a href="/logout" class="inline-block w-full text-center bg-slate-900 hover:bg-slate-700 text-white font-bold py-3 rounded-xl">Logout</a>
+          <a href="/logout" class="inline-block w-full text-center bg-slate-900 hover:bg-slate-700 text-white font-bold py-3 rounded-xl">Ganti Akun</a>
           {% else %}
-          <div class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-            Untuk konfirmasi klaim, Anda harus login dulu dengan akun <strong>{{ claim.role }}</strong>.
+          <div class="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-900">
+            Masuk terlebih dahulu dengan akun <strong>{{ claim.role }}</strong> untuk menerima +{{ claim.token_amount }} POD.
           </div>
           <a href="/?next=/claim/{{ claim.claim_code }}" class="inline-block w-full text-center bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 rounded-xl">Login untuk Konfirmasi</a>
           {% endif %}
         </form>
         {% endif %}
+
+        <!-- Detail Teknis & Progres Loyalitas (rapi & tidak menakut-nakuti) -->
+        <details class="mt-5 pt-4 border-t border-slate-100 text-xs text-slate-600">
+          <summary class="cursor-pointer font-bold text-slate-500 hover:text-indigo-700">Lihat Rincian Pembagian POD &amp; Info Loyalitas</summary>
+          <div class="mt-3 space-y-3">
+            <!-- Rincian split -->
+            <div class="bg-slate-50 rounded-2xl p-3.5">
+              <p class="font-bold text-slate-700 mb-2">Pembagian Poin ({{ claim.tx_mode }})</p>
+              <ul class="space-y-1">
+                {% for s in splits %}
+                <li class="flex items-center justify-between gap-2">
+                  <span class="capitalize">{% if s.role == 'customer' %}Konsumen{% elif s.role == 'courier' %}Kurir{% elif s.role == 'merchant' %}Toko{% else %}Protokol{% endif %}</span>
+                  <span class="text-[11px] text-slate-400 truncate">
+                    {% if s.user_handle %}@{{ s.user_handle | mask_handle }}{% elif s.recipient_name_or_wallet %}{{ s.recipient_name_or_wallet }}{% else %}menunggu{% endif %}
+                  </span>
+                  <span class="font-bold text-slate-800">{{ s.token_amount }} POD</span>
+                </li>
+                {% endfor %}
+              </ul>
+            </div>
+
+            <!-- Info Loyalitas (tenang, bukan warning) -->
+            <div class="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
+              <p class="font-bold text-slate-700">Info Program Loyalitas (Dual Milestone)</p>
+              <p class="text-[11px] text-slate-500">{{ claim.unlock_requirement }}.</p>
+              {% if progress %}
+              <div class="space-y-2 pt-1">
+                <div>
+                  <div class="flex justify-between mb-0.5"><span>Transaksi</span><span class="font-bold">{{ progress.tx_count }} / {{ progress.tx_target }}x</span></div>
+                  <div class="h-1.5 bg-slate-200 rounded-full overflow-hidden"><div class="h-full bg-emerald-500 rounded-full" style="width: {{ progress.tx_percent }}%"></div></div>
+                </div>
+                {% if progress.spend_target %}
+                <div>
+                  <div class="flex justify-between mb-0.5"><span>Total belanja</span><span class="font-bold">Rp{{ progress.total_spend_idr | idr }} / Rp{{ progress.spend_target | idr }}</span></div>
+                  <div class="h-1.5 bg-slate-200 rounded-full overflow-hidden"><div class="h-full bg-emerald-500 rounded-full" style="width: {{ progress.spend_percent }}%"></div></div>
+                </div>
+                {% endif %}
+              </div>
+              {% endif %}
+            </div>
+
+            <!-- Metadata blok -->
+            <dl class="space-y-1.5 text-[11px] text-slate-500 px-1">
+              <div class="flex justify-between gap-3"><dt>Diterbitkan</dt><dd class="font-semibold text-slate-700">{{ claim.order_created_at | wib }}</dd></div>
+              <div class="flex justify-between gap-3"><dt>Kode Klaim</dt><dd class="font-mono">{{ claim.claim_code }}</dd></div>
+              <div class="flex justify-between gap-3"><dt>Unified Hash</dt><dd class="font-mono">{{ claim.pod_hash[:20] }}…</dd></div>
+              {% if claim.solana_tx_sig %}
+              <div class="flex justify-between gap-3"><dt>Bukti Solana</dt><dd class="font-mono">{{ claim.solana_tx_sig[:20] }}…{% if claim.solana_mode == 'simulated' %} (simulasi){% endif %}</dd></div>
+              {% endif %}
+            </dl>
+          </div>
+        </details>
       </div>
     </div>
-    <p class="text-center text-[11px] text-slate-400 mt-4">PODPAY · Don't trust promises, verify every delivery · <a class="underline" href="/explorer">PODPAY Scan</a></p>
+    <p class="text-center text-[11px] text-slate-400">PODPAY · <a class="underline" href="/explorer">PODPAY Scan</a></p>
     {% endif %}
 
   </div>
 </main>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var errBox = document.getElementById("claim-error-alert");
+  var pinInput = document.getElementById("confirmation_pin");
+  if (errBox && window.PODPAYSound && window.PODPAYSound.showPopup) {
+    var errMsg = errBox.getAttribute("data-error-msg") || "PIN konfirmasi salah. Coba lagi.";
+    window.PODPAYSound.showPopup("Konfirmasi Gagal", errMsg, { variant: "error", duration: 5500 });
+  }
+  if (pinInput) {
+    pinInput.focus();
+  }
+
+  var notif = document.getElementById("claim-confirm-trigger");
+  if (notif) {
+    var podAmt = notif.getAttribute("data-confirmed-pod") || "";
+    var returnUrl = notif.getAttribute("data-return-url") || "/";
+    if (window.PODPAYSound) {
+      setTimeout(function () {
+        window.PODPAYSound.notifySuccess(
+          "Handshake Berhasil!",
+          "Masuk +" + podAmt + " POD ke akun Anda",
+          { badge: "+" + podAmt + " POD", duration: 4000 }
+        );
+      }, 100);
+    }
+    // Otomatis kembali ke Ruang Kerja setelah suara koin selesai (~2.2 detik)
+    var secEl = document.getElementById("return-sec");
+    var left = 2;
+    var t = setInterval(function () {
+      left -= 1;
+      if (secEl) secEl.textContent = String(Math.max(0, left));
+      if (left <= 0) clearInterval(t);
+    }, 1000);
+    setTimeout(function () {
+      window.location.href = returnUrl;
+    }, 2200);
+  }
+})();
+</script>
 {% endblock %}
