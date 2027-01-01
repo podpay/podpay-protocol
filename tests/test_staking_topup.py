@@ -165,15 +165,101 @@ class TestWebTopup(StakingBase):
         user = next(u for u in pod_service.list_users(self.db) if u["handle"] == handle)
         return user, pod_service.get_merchant_for_user(self.db, user["id"])
 
-    def test_merchant_page_shows_topup_form_and_tiers(self):
+    def test_merchant_page_is_clean_and_links_to_dedicated_level_page(self):
         self.register_web_merchant()
+        # Halaman utama /merchant hanya tampil ringkas: status level aktif + tombol ke /merchant/level.
         page = self.http.get("/merchant")
         self.assertEqual(page.status_code, 200)
-        for needle in ("Top-Up Staking &amp; Tier Mitra", "Tier 1 — Starter",
-                       "Tier 2 — Growing", "Tier 3 — Super",
-                       'value="100000"', 'value="500000"',
-                       'name="custom_amount_idr"', 'min="50000"'):
-            self.assertIn(needle, page.text)
+        self.assertIn("Level 1 — Mitra Baru · Aktif", page.text)
+        self.assertIn('href="/merchant/level"', page.text)
+        # Tidak menumpuk info 3 level / form verifikasi / staking di dashboard utama.
+        self.assertNotIn("Level 2 — Warung Terverifikasi", page.text)
+        self.assertNotIn("Level 3 — Warung Terpercaya", page.text)
+        self.assertNotIn('action="/merchant/verify"', page.text)
+        self.assertNotIn("Top-Up Staking", page.text)
+        self.assertNotIn("Saldo Staking", page.text)
+
+        # Halaman khusus /merchant/level menampilkan seluruh syarat, progres & form verifikasi.
+        level_page = self.http.get("/merchant/level")
+        self.assertEqual(level_page.status_code, 200)
+        for needle in (
+            "Cara &amp; Syarat Kenaikan Level Mitra",
+            "Level 1 — Mitra Baru",
+            "Level 2 — Warung Terverifikasi",
+            "Level 3 — Warung Terpercaya",
+            "Bonus Kuota dari Poin POD Toko",
+            'action="/merchant/verify"',
+            'name="store_address"',
+            'name="store_profile_link"',
+            'href="/merchant"',
+        ):
+            self.assertIn(needle, level_page.text)
+
+    def test_merchant_level_page_requires_merchant_session(self):
+        anon = self.http.get("/merchant/level", follow_redirects=False)
+        self.assertEqual(anon.status_code, 303)
+        self.assertTrue(anon.headers["location"].startswith("/?next=/merchant"))
+
+    def test_free_store_verification_raises_quota_to_1m_and_unblocks_order(self):
+        _user, merchant = self.register_web_merchant("warung_verif")
+        mid = merchant["id"]
+        # Sebelum verifikasi: kuota dasar Rp300rb, order Rp500rb ditolak.
+        with self.assertRaises(QuotaExceededError):
+            self.walkin(mid, 500_000)
+
+        resp = self.http.post("/merchant/verify", data={
+            "store_address": "Jl. Merdeka No. 12, dekat Kampus",
+            "store_profile_link": "https://maps.app.goo.gl/warungverif",
+        })
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertIn("Warung terverifikasi (Gratis Rp0)", resp.text)
+
+        updated = pod_service.get_merchant(self.db, mid)
+        self.assertTrue(updated["store_verified"])
+        self.assertEqual(updated["partner_level"]["level"], 2)
+        self.assertEqual(updated["effective_kuota_harian_idr"], 1_000_000)
+        self.assertEqual(updated["sisa_kuota_harian_idr"], 1_000_000)
+
+        # Kini order Rp500rb langsung lolos tanpa setor uang sepeser pun.
+        created = self.walkin(mid, 500_000)
+        self.assertEqual(created["order"]["amount_idr"], 500_000)
+
+    def test_earned_pod_from_confirmed_orders_boosts_daily_quota(self):
+        _user, merchant = self.new_merchant("warung_pod", "Warung Poin")
+        mid = merchant["id"]
+        sari = next(u for u in pod_service.list_users(self.db) if u["handle"] == "sari")
+
+        order = self.walkin(mid, 100_000)  # 100 POD total -> merchant gets 25 POD
+        pod_service.confirm_claim(
+            self.db, order["customer_claim"]["claim_code"],
+            user_id=sari["id"], confirmation_pin=order["order"]["pickup_pin"],
+            solana_client=self.fake,
+        )
+        updated = pod_service.get_merchant(self.db, mid)
+        self.assertEqual(updated["reputation"]["earned_pod"], 25)
+        self.assertEqual(updated["reputation"]["earned_pod_quota_bonus_idr"], 75_000)
+        self.assertEqual(updated["effective_kuota_harian_idr"], 375_000)
+        self.assertEqual(updated["sisa_kuota_harian_idr"], 275_000)
+
+    def test_api_merchant_verify(self):
+        _user, merchant = self.new_merchant("api_verif", "Toko API Verif")
+        # Anonim -> 401
+        self.assertEqual(
+            self.http.post("/api/merchant/verify", json={
+                "store_address": "Jl. Asia Afrika No. 1",
+                "store_profile_link": "https://maps.google.com/?q=toko",
+            }).status_code,
+            401,
+        )
+        self.http.post("/api/login", json={"handle": "api_verif", "password": "pass123456"})
+        ok = self.http.post("/api/merchant/verify", json={
+            "store_address": "Jl. Asia Afrika No. 1",
+            "store_profile_link": "https://maps.google.com/?q=toko",
+        })
+        self.assertEqual(ok.status_code, 200, ok.text)
+        m = ok.json()["merchant"]
+        self.assertTrue(m["store_verified"])
+        self.assertEqual(m["effective_kuota_harian_idr"], 1_000_000)
 
     def test_form_quick_topup_and_custom_topup(self):
         _user, merchant = self.register_web_merchant()

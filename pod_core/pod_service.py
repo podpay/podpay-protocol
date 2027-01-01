@@ -109,6 +109,51 @@ STAKING_TIERS = [
      "description": "Staking Rp1jt+ · kuota harian >= Rp3jt."},
 ]
 
+# Sistem Level Mitra Ramah UMKM (Gratis Rp0 — tanpa deposit awal):
+# Kuota naik lewat verifikasi warung asli, riwayat transaksi jujur, dan
+# poin POD hasil jualan toko sendiri (Earned POD Boost).
+STARTER_BASE_QUOTA_IDR = 300_000
+VERIFIED_STORE_BASE_QUOTA_IDR = 1_000_000
+TRUSTED_STORE_BASE_QUOTA_IDR = 3_000_000
+TRUSTED_MIN_CONFIRMED_TX = 50
+TRUSTED_MIN_UNIQUE_CUSTOMERS = 20
+TRUSTED_WINDOW_DAYS = 30
+EARNED_POD_QUOTA_BONUS_IDR = 3_000  # +Rp3.000 kuota harian per 1 POD toko
+
+PARTNER_LEVELS = [
+    {
+        "level": 1,
+        "name": "Mitra Baru",
+        "label": "Level 1 — Mitra Baru",
+        "base_quota_idr": STARTER_BASE_QUOTA_IDR,
+        "requirement": "Gratis (Rp0) langsung aktif saat mendaftar.",
+        "description": "Kuota dasar Rp300rb/hari · tanpa deposit.",
+    },
+    {
+        "level": 2,
+        "name": "Warung Terverifikasi",
+        "label": "Level 2 — Warung Terverifikasi",
+        "base_quota_idr": VERIFIED_STORE_BASE_QUOTA_IDR,
+        "requirement": "Gratis (Rp0) — isi alamat & link Google Maps / GoFood / GrabFood / ShopeeFood.",
+        "description": "Kuota dasar Rp1jt/hari · tanpa deposit.",
+    },
+    {
+        "level": 3,
+        "name": "Warung Terpercaya",
+        "label": "Level 3 — Warung Terpercaya",
+        "base_quota_idr": TRUSTED_STORE_BASE_QUOTA_IDR,
+        "requirement": "Gratis (Rp0) — minimal 50 transaksi sukses dari 20 pembeli unik dalam 30 hari.",
+        "description": "Kuota dasar Rp3jt/hari · naik otomatis dari reputasi.",
+    },
+]
+
+
+def partner_level_info(level: int) -> dict:
+    for item in PARTNER_LEVELS:
+        if item["level"] == level:
+            return dict(item)
+    return dict(PARTNER_LEVELS[0])
+
 
 def tier_for_staking(saldo_staking_idr: int) -> dict:
     """Tier Mitra tertinggi yang terpenuhi saldo staking saat ini."""
@@ -376,14 +421,21 @@ def reserve_supply(conn: sqlite3.Connection, amount: int) -> None:
 
 
 def release_reserved_supply(conn: sqlite3.Connection, amount: int) -> None:
-    """Kembalikan reserved_supply ke available_supply (saat order EXPIRED)."""
+    """Kembalikan reserved_supply ke available_supply (saat order EXPIRED).
+
+    Jumlah yang dikreditkan dibatasi oleh saldo reserved yang benar-benar ada
+    (``MIN(amount, reserved_supply)``) sehingga invariant
+    ``available + reserved + minted == MAX_SUPPLY_POD`` tidak pernah rusak dan
+    tidak pernah menciptakan suplai baru dari order lama yang reservasinya tidak
+    tercatat di ledger (mis. DB hasil migrasi lintas versi).
+    """
     if amount <= 0:
         return
     conn.execute(
         """
         UPDATE supply_ledger
-        SET reserved_supply = MAX(0, reserved_supply - ?),
-            available_supply = available_supply + ?,
+        SET reserved_supply = reserved_supply - MIN(?, reserved_supply),
+            available_supply = available_supply + MIN(?, reserved_supply),
             updated_at = ?
         WHERE id = 1
         """,
@@ -392,14 +444,18 @@ def release_reserved_supply(conn: sqlite3.Connection, amount: int) -> None:
 
 
 def finalize_reserved_supply(conn: sqlite3.Connection, amount: int) -> None:
-    """Alihkan reserved_supply ke minted_supply (saat order CONFIRMED_MINTED)."""
+    """Alihkan reserved_supply ke minted_supply (saat order CONFIRMED_MINTED).
+
+    Seperti :func:`release_reserved_supply`, perpindahan dibatasi oleh saldo
+    reserved aktual agar invariant hard cap tetap terjaga pada data migrasi.
+    """
     if amount <= 0:
         return
     conn.execute(
         """
         UPDATE supply_ledger
-        SET reserved_supply = MAX(0, reserved_supply - ?),
-            minted_supply = minted_supply + ?,
+        SET reserved_supply = reserved_supply - MIN(?, reserved_supply),
+            minted_supply = minted_supply + MIN(?, reserved_supply),
             updated_at = ?
         WHERE id = 1
         """,
@@ -554,12 +610,98 @@ def generate_walkin_order_id(now: datetime | None = None) -> str:
 # ---------------------------------------------------------------------------
 # Helper DB
 # ---------------------------------------------------------------------------
-def _merchant_dict(row: sqlite3.Row) -> dict:
+def _merchant_reputation_stats(
+    conn: sqlite3.Connection, merchant_id: int, user_id: int | None,
+) -> dict:
+    """Hitung statistik reputasi 30 hari & Poin POD hasil jualan toko."""
+    cutoff = _iso(_now(None) - timedelta(days=TRUSTED_WINDOW_DAYS))
+    rep_row = conn.execute(
+        """
+        SELECT COUNT(*) AS tx_cnt,
+               COUNT(DISTINCT customer_user_id) AS cust_cnt
+        FROM pod_orders
+        WHERE merchant_id = ?
+          AND handshake_status = 'CONFIRMED_MINTED'
+          AND COALESCE(confirmed_at, created_at) >= ?
+        """,
+        (int(merchant_id), cutoff),
+    ).fetchone()
+    confirmed_tx_30d = int(rep_row["tx_cnt"] or 0) if rep_row else 0
+    unique_customers_30d = int(rep_row["cust_cnt"] or 0) if rep_row else 0
+
+    pod_row = conn.execute(
+        """
+        SELECT COALESCE(SUM(c.token_amount), 0) AS total_pod
+        FROM claims c
+        JOIN pod_orders o ON o.id = c.pod_order_id
+        WHERE o.merchant_id = ?
+          AND o.handshake_status = 'CONFIRMED_MINTED'
+          AND c.role = 'merchant'
+        """,
+        (int(merchant_id),),
+    ).fetchone()
+    earned_tx_pod = int(pod_row["total_pod"] or 0) if pod_row else 0
+
+    earned_ref_pod = 0
+    if user_id is not None:
+        ref_row = conn.execute(
+            "SELECT COALESCE(SUM(token_amount), 0) AS ref_pod FROM referral_rewards WHERE referrer_user_id = ?",
+            (int(user_id),),
+        ).fetchone()
+        earned_ref_pod = int(ref_row["ref_pod"] or 0) if ref_row else 0
+
+    earned_pod = earned_tx_pod + earned_ref_pod
+    earned_bonus_idr = earned_pod * EARNED_POD_QUOTA_BONUS_IDR
+    return {
+        "confirmed_tx_30d": confirmed_tx_30d,
+        "unique_customers_30d": unique_customers_30d,
+        "tx_target": TRUSTED_MIN_CONFIRMED_TX,
+        "customers_target": TRUSTED_MIN_UNIQUE_CUSTOMERS,
+        "earned_pod": earned_pod,
+        "earned_pod_quota_bonus_idr": earned_bonus_idr,
+    }
+
+
+def _merchant_dict(row: sqlite3.Row, reputation: dict | None = None) -> dict:
     data = dict(row)
-    data["sisa_kuota_harian_idr"] = data["kuota_harian_idr"] - data["kuota_terpakai_idr"]
+    store_verified = bool(data.get("store_verified"))
+    data["store_verified"] = store_verified
+    data["store_address"] = data.get("store_address") or ""
+    data["store_profile_link"] = data.get("store_profile_link") or ""
+
+    rep = dict(reputation or {
+        "confirmed_tx_30d": 0,
+        "unique_customers_30d": 0,
+        "tx_target": TRUSTED_MIN_CONFIRMED_TX,
+        "customers_target": TRUSTED_MIN_UNIQUE_CUSTOMERS,
+        "earned_pod": 0,
+        "earned_pod_quota_bonus_idr": 0,
+    })
+
+    if (
+        rep["confirmed_tx_30d"] >= TRUSTED_MIN_CONFIRMED_TX
+        and rep["unique_customers_30d"] >= TRUSTED_MIN_UNIQUE_CUSTOMERS
+    ):
+        lvl = 3
+    elif store_verified:
+        lvl = 2
+    else:
+        lvl = 1
+
+    partner_level = partner_level_info(lvl)
+    reputation_base = partner_level["base_quota_idr"]
+    base_quota = int(data.get("kuota_harian_idr") or 0)
+    earned_bonus = int(rep.get("earned_pod_quota_bonus_idr") or 0)
+    effective_quota = max(base_quota, reputation_base) + earned_bonus
+
+    rep["reputation_base_quota_idr"] = reputation_base
+    data["partner_level"] = partner_level
+    data["reputation"] = rep
+    data["effective_kuota_harian_idr"] = effective_quota
+    data["sisa_kuota_harian_idr"] = max(0, effective_quota - int(data["kuota_terpakai_idr"]))
     data["persen_terpakai"] = (
-        round(100.0 * data["kuota_terpakai_idr"] / data["kuota_harian_idr"], 2)
-        if data["kuota_harian_idr"] > 0 else 0.0
+        round(min(100.0, 100.0 * data["kuota_terpakai_idr"] / effective_quota), 2)
+        if effective_quota > 0 else 0.0
     )
     data["staking_tier"] = tier_for_staking(data["saldo_staking_idr"])
     return data
@@ -576,7 +718,8 @@ def _ensure_daily_quota(conn: sqlite3.Connection, merchant_id: int) -> dict:
             (today, merchant_id),
         )
         row = conn.execute("SELECT * FROM merchants WHERE id = ?", (merchant_id,)).fetchone()
-    return _merchant_dict(row)
+    rep = _merchant_reputation_stats(conn, int(merchant_id), row["user_id"])
+    return _merchant_dict(row, reputation=rep)
 
 
 def _expire_order_row(conn: sqlite3.Connection, order: sqlite3.Row, now_dt: datetime) -> bool:
@@ -660,6 +803,18 @@ def _user_dict(row: sqlite3.Row) -> dict:
     return dict(row)
 
 
+# Kolom yang tidak boleh pernah keluar lewat respons API/template publik.
+# password_hash dan recovery_code_hash adalah rahasia autentikasi.
+_PUBLIC_USER_EXCLUDE = frozenset({"password_hash", "recovery_code_hash"})
+
+
+def public_user(user: dict | None) -> dict | None:
+    """Salinan aman objek user tanpa kolom rahasia (password_hash)."""
+    if user is None:
+        return None
+    return {k: v for k, v in dict(user).items() if k not in _PUBLIC_USER_EXCLUDE}
+
+
 def list_users(db_path: str | Path, role: str | None = None) -> list[dict]:
     init_db(db_path)
     conn = connect(db_path)
@@ -670,7 +825,7 @@ def list_users(db_path: str | Path, role: str | None = None) -> list[dict]:
             ).fetchall()
         else:
             rows = conn.execute("SELECT * FROM users ORDER BY id").fetchall()
-        return [_user_dict(r) for r in rows]
+        return [public_user(_user_dict(r)) for r in rows]
     finally:
         conn.close()
 
@@ -682,7 +837,7 @@ def get_user(db_path: str | Path, user_id: int) -> dict:
         row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
         if row is None:
             raise UserNotFoundError(f"User id={user_id} tidak ditemukan.")
-        return _user_dict(row)
+        return public_user(_user_dict(row))
     finally:
         conn.close()
 
@@ -696,7 +851,7 @@ def get_user_by_handle(db_path: str | Path, handle: str) -> dict:
         ).fetchone()
         if row is None:
             raise UserNotFoundError(f"Akun @{handle} tidak ditemukan.")
-        return _user_dict(row)
+        return public_user(_user_dict(row))
     finally:
         conn.close()
 
@@ -821,6 +976,158 @@ def validate_password(password: str | None) -> str:
     return pw
 
 
+_RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 32 chars (tanpa 0/O/1/I)
+
+
+def generate_recovery_code() -> str:
+    """Kode pemulihan 60-bit ramah manusia: POD-XXXX-XXXX-XXXX."""
+    raw = "".join(secrets.choice(_RECOVERY_ALPHABET) for _ in range(12))
+    return f"POD-{raw[:4]}-{raw[4:8]}-{raw[8:12]}"
+
+
+def normalize_recovery_code(raw: str | None) -> str:
+    """Normalisasi input kode pemulihan (tahan spasi/huruf kecil/tanpa strip)."""
+    cleaned = re.sub(r"[^A-Za-z0-9]", "", str(raw or "").strip().upper())
+    if cleaned.startswith("POD") and len(cleaned) == 15:
+        body = cleaned[3:]
+    elif len(cleaned) == 12:
+        body = cleaned
+    else:
+        raise ValidationError(
+            "Format Kode Pemulihan tidak valid. Contoh: POD-7K9M-2X4Q-8R3P."
+        )
+    return f"POD-{body[:4]}-{body[4:8]}-{body[8:12]}"
+
+
+def hash_recovery_code(code: str) -> str:
+    """Hash salted SHA-256 untuk kode pemulihan ber-entropi tinggi (60-bit)."""
+    norm = normalize_recovery_code(code)
+    salt = secrets.token_bytes(16)
+    digest = hashlib.sha256(salt + norm.encode("utf-8")).digest()
+    return (
+        "sha256_salted$"
+        + base64.urlsafe_b64encode(salt).decode("ascii").rstrip("=")
+        + "$"
+        + base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+    )
+
+
+def verify_recovery_code(raw_code: str | None, stored_hash: str | None) -> bool:
+    """Verifikasi kode pemulihan dalam waktu konstan."""
+    if not raw_code or not stored_hash or not str(stored_hash).startswith("sha256_salted$"):
+        return False
+    try:
+        norm = normalize_recovery_code(raw_code)
+        _, salt_b64, digest_b64 = str(stored_hash).split("$", 2)
+        salt = base64.urlsafe_b64decode(salt_b64 + "=" * (-len(salt_b64) % 4))
+        expected = base64.urlsafe_b64decode(digest_b64 + "=" * (-len(digest_b64) % 4))
+        actual = hashlib.sha256(salt + norm.encode("utf-8")).digest()
+        return secrets.compare_digest(actual, expected)
+    except Exception:
+        return False
+
+
+def reset_password_with_recovery_code(
+    db_path: str | Path,
+    *,
+    handle: str,
+    recovery_code: str,
+    new_password: str,
+) -> dict:
+    """Reset password/PIN memakai Kode Pemulihan; kode otomatis dirotasi setelah dipakai."""
+    init_db(db_path)
+    norm_handle = normalize_handle(handle)
+    norm_code = normalize_recovery_code(recovery_code)
+    new_pw = validate_password(new_password)
+    new_pw_hash = hash_password(new_pw)
+    rotated_code = generate_recovery_code()
+    rotated_hash = hash_recovery_code(rotated_code)
+
+    conn = connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM users WHERE handle = ?", (norm_handle,)
+        ).fetchone()
+        if row is None:
+            conn.execute("ROLLBACK")
+            raise UserNotFoundError("Akun dengan Username/No. HP tersebut tidak ditemukan.")
+        stored = row["recovery_code_hash"]
+        if not stored:
+            conn.execute("ROLLBACK")
+            raise ValidationError(
+                "Akun ini belum memiliki Kode Pemulihan. Silakan hubungi admin atau buat kode dari dashboard saat login."
+            )
+        if not verify_recovery_code(norm_code, stored):
+            conn.execute("ROLLBACK")
+            raise ValidationError("Kode Pemulihan salah. Periksa kembali kode Anda.")
+        conn.execute(
+            "UPDATE users SET password_hash = ?, recovery_code_hash = ? WHERE id = ?",
+            (new_pw_hash, rotated_hash, int(row["id"])),
+        )
+        conn.execute("COMMIT")
+        user_id = int(row["id"])
+    except (UserNotFoundError, ValidationError):
+        raise
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+    return {
+        "user": get_user(db_path, user_id),
+        "recovery_code": rotated_code,
+    }
+
+
+def regenerate_recovery_code(
+    db_path: str | Path,
+    *,
+    user_id: int,
+    current_password: str,
+) -> dict:
+    """Buat / rotasi Kode Pemulihan baru untuk user yang sedang login."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM users WHERE id = ?", (int(user_id),)
+        ).fetchone()
+        if row is None:
+            conn.execute("ROLLBACK")
+            raise UserNotFoundError("Akun tidak ditemukan.")
+        if not verify_password(current_password, row["password_hash"]):
+            conn.execute("ROLLBACK")
+            raise ValidationError("Password/PIN saat ini salah.")
+        new_code = generate_recovery_code()
+        new_hash = hash_recovery_code(new_code)
+        conn.execute(
+            "UPDATE users SET recovery_code_hash = ? WHERE id = ?",
+            (new_hash, int(user_id)),
+        )
+        conn.execute("COMMIT")
+    except (UserNotFoundError, ValidationError):
+        raise
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+    return {
+        "user": get_user(db_path, int(user_id)),
+        "recovery_code": new_code,
+    }
+
+
 def authenticate_user(db_path: str | Path, *, handle: str, password: str) -> dict:
     """Autentikasi akun dengan handle + password/PIN."""
     init_db(db_path)
@@ -834,7 +1141,7 @@ def authenticate_user(db_path: str | Path, *, handle: str, password: str) -> dic
         user = _user_dict(row)
         if not verify_password(password, user.get("password_hash")):
             raise ValidationError("Password/PIN salah.")
-        return user
+        return public_user(user)
     finally:
         conn.close()
 
@@ -879,6 +1186,8 @@ def register_user(
         raise ValidationError("Kode referral tidak valid: kamu tidak bisa mengajak diri sendiri (self-referral ditolak).")
     pw = validate_password(password)
     pw_hash = hash_password(pw)
+    recovery_code = generate_recovery_code()
+    recovery_hash = hash_recovery_code(recovery_code)
 
     conn = connect(db_path)
     try:
@@ -903,23 +1212,30 @@ def register_user(
         cursor = conn.execute(
             """
             INSERT INTO users (name, handle, role, wallet_devnet, tx_count,
-                               total_spend_idr, referred_by_user_id, password_hash, created_at)
-            VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?)
+                               total_spend_idr, referred_by_user_id, password_hash,
+                               recovery_code_hash, created_at)
+            VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?, ?)
             """,
-            (name, handle, role_c, wallet, referred_by_user_id, pw_hash, now),
+            (name, handle, role_c, wallet, referred_by_user_id, pw_hash, recovery_hash, now),
         )
         user_id = cursor.lastrowid
         merchant_profile = None
         if role_c == ROLE_MERCHANT:
             mcur = conn.execute(
                 """
-                INSERT INTO merchants (nama_toko, saldo_staking_idr, kuota_harian_idr,
-                                       kuota_terpakai_idr, kuota_date, user_id, created_at)
-                VALUES (?, ?, ?, 0, ?, ?, ?)
+                INSERT INTO merchants (nama_toko, saldo_staking_idr,
+                                       subsidized_staking_idr, verified_deposit_staking_idr,
+                                       kuota_harian_idr, kuota_terpakai_idr,
+                                       kuota_date, user_id, created_at)
+                VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
                 """,
                 (
-                    shop, DEFAULT_MERCHANT["saldo_staking_idr"],
-                    DEFAULT_MERCHANT["kuota_harian_idr"], today_utc(), user_id, now,
+                    shop,
+                    DEFAULT_MERCHANT["saldo_staking_idr"],
+                    DEFAULT_STAKING_IDR,  # subsidi Genesis UMKM Rp100.000
+                    0,                    # belum ada deposit top-up terverifikasi
+                    DEFAULT_MERCHANT["kuota_harian_idr"],
+                    today_utc(), user_id, now,
                 ),
             )
             mrow = conn.execute(
@@ -945,7 +1261,11 @@ def register_user(
         raise
     finally:
         conn.close()
-    return {"user": get_user(db_path, user_id), "merchant": merchant_profile}
+    return {
+        "user": get_user(db_path, user_id),
+        "merchant": merchant_profile,
+        "recovery_code": recovery_code,
+    }
 
 
 def get_merchant_for_user(db_path: str | Path, user_id: int) -> dict | None:
@@ -1512,6 +1832,67 @@ def topup_staking(db_path: str | Path, *, merchant_id: int, amount_idr) -> dict:
     }
 
 
+def verify_merchant_store(
+    db_path: str | Path,
+    *,
+    merchant_id: int,
+    store_address: str,
+    store_profile_link: str,
+) -> dict:
+    """Verifikasi profil warung asli (Gratis Rp0) -> naik ke Level 2 (Rp1jt/hari)."""
+    init_db(db_path)
+    address = str(store_address or "").strip()
+    link = str(store_profile_link or "").strip()
+    if len(address) < 6:
+        raise ValidationError(
+            "Alamat / patokan lokasi warung wajib diisi (minimal 6 karakter)."
+        )
+    if len(address) > 200:
+        raise ValidationError("Alamat warung terlalu panjang (maks. 200 karakter).")
+    if len(link) < 6:
+        raise ValidationError(
+            "Link Google Maps / GoFood / GrabFood / ShopeeFood warung wajib diisi (minimal 6 karakter)."
+        )
+    if len(link) > 300:
+        raise ValidationError("Link profil warung terlalu panjang (maks. 300 karakter).")
+
+    now_iso = utcnow_iso()
+    conn = connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT id, verified_at FROM merchants WHERE id = ?", (int(merchant_id),)
+        ).fetchone()
+        if row is None:
+            conn.execute("ROLLBACK")
+            raise MerchantNotFoundError(f"Merchant id={merchant_id} tidak ditemukan.")
+        verified_at = row["verified_at"] or now_iso
+        conn.execute(
+            """
+            UPDATE merchants
+            SET store_verified = 1,
+                store_address = ?,
+                store_profile_link = ?,
+                verified_at = ?
+            WHERE id = ?
+            """,
+            (address, link, verified_at, int(merchant_id)),
+        )
+        conn.execute("COMMIT")
+    except MerchantNotFoundError:
+        raise
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+    return get_merchant(db_path, int(merchant_id))
+
+
 def list_user_claims(
     db_path: str | Path, user_id: int, role: str | None = None,
 ) -> list[dict]:
@@ -1713,8 +2094,9 @@ def claim_page_data(db_path: str | Path, claim_code: str, user_id: int | None = 
             "claim": claim,
             "order": dict(order_row),
             "splits": splits,
-            "users": users,
-            "selected_user": selected,
+            # Jangan pernah ikutkan password_hash ke halaman/API klaim publik.
+            "users": [public_user(u) for u in users],
+            "selected_user": public_user(selected),
             "progress": progress,
         }
     finally:

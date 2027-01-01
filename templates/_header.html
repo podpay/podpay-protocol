@@ -1,24 +1,24 @@
 <header class="bg-white shadow-sm sticky top-0 z-10">
-  <div class="max-w-5xl mx-auto px-4 py-3 flex items-center gap-3">
-    <a href="/" class="flex items-center gap-3">
-      <div class="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold text-xs">PAY</div>
+  <div class="max-w-5xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex items-center gap-2.5 sm:gap-3">
+    <a href="/" class="flex items-center gap-2.5 sm:gap-3 shrink-0">
+      <img src="/static/favicon-192x192.png" alt="PODPAY" class="w-9 h-9 sm:w-10 sm:h-10 object-contain shrink-0" />
       <div>
-        <span class="font-bold leading-tight block">PODPAY</span>
-        <span class="text-xs text-slate-500 leading-tight block">Proof-of-Delivery Value System</span>
+        <span class="font-bold leading-tight block text-sm sm:text-base">PODPAY</span>
+        <span class="text-[11px] sm:text-xs text-slate-500 leading-tight hidden sm:block">Proof-of-Delivery Value System</span>
       </div>
     </a>
-    <nav class="ml-auto flex items-center gap-2 text-sm font-semibold flex-wrap justify-end">
+    <nav class="ml-auto flex items-center gap-1.5 sm:gap-2 text-xs sm:text-sm font-semibold flex-wrap justify-end">
       {% if current_user %}
       <a href="{{ '/' + current_user.role if current_user.role != 'customer' else '/customer' }}" class="hidden sm:inline px-2.5 py-1.5 rounded-full bg-indigo-50 text-indigo-700">Ruang Kerja: {{ current_user.role | capitalize }}</a>
       {% endif %}
-      <a href="/explorer" class="px-3 py-1.5 rounded-full bg-slate-900 text-white hover:bg-slate-700">PODPAY Scan</a>
+      <a href="/explorer" class="px-3 py-1.5 rounded-full bg-slate-900 text-white hover:bg-slate-700 whitespace-nowrap">PODPAY Scan</a>
       {% if current_user %}
       <span class="text-xs text-slate-600">@{{ current_user.handle }} · {{ current_user.role }}</span>
       <form method="post" action="/logout" class="inline">
-        <button type="submit" class="px-3 py-1.5 rounded-full bg-red-50 text-red-700 hover:bg-red-100">Keluar / Ganti Peran</button>
+        <button type="submit" class="px-3 py-1.5 rounded-full bg-red-50 text-red-700 hover:bg-red-100 whitespace-nowrap">Keluar / Ganti Peran</button>
       </form>
       {% else %}
-      <a href="/#masuk" class="px-3 py-1.5 rounded-full bg-indigo-600 text-white hover:bg-indigo-700">Masuk</a>
+      <a href="/#masuk" class="px-3 py-1.5 rounded-full bg-indigo-600 text-white hover:bg-indigo-700 whitespace-nowrap">Masuk</a>
       {% endif %}
     </nav>
   </div>

@@ -36,7 +36,8 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
@@ -59,6 +60,7 @@ from pod_core.pod_service import (
 from pod_core.solana_client import SolanaProofClient
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 # ---------------------------------------------------------------------------
 # Error Logger — catat exception tak terduga ke data/error.log
@@ -134,6 +136,7 @@ def read_last_errors(limit: int = 50) -> list[str]:
 
 
 SESSION_COOKIE = "podpay_session"
+RECOVERY_FLASH_COOKIE = "podpay_recovery_once"
 SESSION_TTL_SECONDS = 7 * 24 * 3600
 WORKSPACE_BY_ROLE = {
     "merchant": "/merchant",
@@ -171,6 +174,11 @@ class TopupIn(BaseModel):
     merchant_id: int | None = None  # diabaikan; identitas dari sesi
 
 
+class VerifyStoreIn(BaseModel):
+    store_address: str
+    store_profile_link: str
+
+
 class ConfirmIn(BaseModel):
     user_id: int | None = None  # diabaikan; identitas dari sesi
     confirmation_pin: str
@@ -192,12 +200,47 @@ class LoginIn(BaseModel):
     user_id: int | None = None  # legacy demo compat
 
 
+class ForgotPasswordIn(BaseModel):
+    handle: str
+    recovery_code: str
+    new_password: str
+
+
+_BULAN_ID = (
+    "", "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+    "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
+)
+
+
 def format_idr(value) -> str:
     """250000 -> '250.000' (format rupiah Indonesia)."""
     try:
         return f"{int(value):,}".replace(",", ".")
     except (TypeError, ValueError):
         return str(value)
+
+
+def format_wib(value) -> str:
+    """Konversi ISO UTC timestamp -> '27 Des 2026, 21:28 WIB'."""
+    if not value:
+        return "-"
+    raw = str(value).strip()
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        wib = dt.astimezone(timezone(WIB_OFFSET))
+        return f"{wib.day:02d} {_BULAN_ID[wib.month]} {wib.year}, {wib.hour:02d}:{wib.minute:02d} WIB"
+    except Exception:
+        return raw
+
+
+def mask_handle(value) -> str:
+    """Samarkan handle berupa nomor HP (>=9 digit) di halaman publik."""
+    raw = str(value or "").strip()
+    if raw.isdigit() and len(raw) >= 9:
+        return f"{raw[:4]}****{raw[-3:]}"
+    return raw
 
 
 def _error_status(exc: Exception) -> int:
@@ -242,11 +285,13 @@ def _load_or_create_session_secret(secret_file: Path) -> bytes:
     return raw
 
 
-def _demo_login_enabled() -> bool:
-    """Login cepat akun demo: POD_DEMO_LOGIN=1 default lokal/test, 0 di produksi."""
+def _demo_login_enabled(db_path: Path | None = None) -> bool:
+    """Login cepat akun demo: POD_DEMO_LOGIN=1 default lokal/test, 0 di produksi atau saat .no_demo_seed ada."""
     explicit = os.getenv("POD_DEMO_LOGIN")
     if explicit is not None:
         return explicit.strip() == "1"
+    if db_path is not None and (db_path.parent / ".no_demo_seed").exists():
+        return False
     # default 0 di produksi, 1 di lokal/test
     return os.getenv("PODPAY_ENV", "").strip().lower() != "production"
 
@@ -259,14 +304,38 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
         secret = session_secret.encode("utf-8") if isinstance(session_secret, str) else session_secret
     else:
         secret = _load_or_create_session_secret(resolved_db.parent / ".session_secret")
-    demo_login_on = _demo_login_enabled()
+    demo_login_on = _demo_login_enabled(resolved_db)
 
-    app = FastAPI(title="PODPAY", version="0.3.0")
+    is_prod = os.getenv("PODPAY_ENV", "").strip().lower() == "production"
+    enable_docs = (
+        os.getenv("POD_ENABLE_DOCS", "").strip() == "1"
+        if is_prod
+        else os.getenv("POD_ENABLE_DOCS", "1").strip() != "0"
+    )
+    app = FastAPI(
+        title="PODPAY",
+        version="0.3.0",
+        docs_url="/docs" if enable_docs else None,
+        redoc_url="/redoc" if enable_docs else None,
+        openapi_url="/openapi.json" if enable_docs else None,
+    )
     app.state.db_path = resolved_db
     app.state.solana_client = client
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        return FileResponse(STATIC_DIR / "favicon.ico", media_type="image/x-icon")
+
+    @app.get("/apple-touch-icon.png", include_in_schema=False)
+    def apple_touch_icon():
+        return FileResponse(STATIC_DIR / "apple-touch-icon.png", media_type="image/png")
 
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     templates.env.filters["idr"] = format_idr
+    templates.env.filters["wib"] = format_wib
+    templates.env.filters["mask_handle"] = mask_handle
 
     # ------------------------------------------------------------------
     # Sesi: signed HttpOnly cookie (HMAC-SHA256 atas payload JSON)
@@ -316,6 +385,44 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             path="/",
             secure=os.getenv("PODPAY_COOKIE_SECURE") == "1",
         )
+
+    def set_recovery_flash(response, user_id: int, recovery_code: str) -> None:
+        """Simpan kode pemulihan 1x tampil pada cookie HttpOnly bertanda tangan HMAC."""
+        now = int(time.time())
+        payload = _b64encode(json.dumps(
+            {"uid": int(user_id), "code": recovery_code, "exp": now + 300},
+            separators=(",", ":"), sort_keys=True,
+        ).encode("utf-8"))
+        sig = _b64encode(hmac.new(secret, payload.encode("ascii"), hashlib.sha256).digest())
+        response.set_cookie(
+            RECOVERY_FLASH_COOKIE,
+            f"{payload}.{sig}",
+            max_age=300,
+            httponly=True,
+            samesite="lax",
+            path="/",
+            secure=os.getenv("PODPAY_COOKIE_SECURE") == "1",
+        )
+
+    def read_recovery_flash(request: Request, user_id: int) -> str | None:
+        raw = request.cookies.get(RECOVERY_FLASH_COOKIE)
+        if not raw or "." not in raw:
+            return None
+        payload_b64, sig = raw.rsplit(".", 1)
+        expected = _b64encode(
+            hmac.new(secret, payload_b64.encode("ascii"), hashlib.sha256).digest()
+        )
+        if not hmac.compare_digest(sig, expected):
+            return None
+        try:
+            payload = json.loads(_b64decode(payload_b64).decode("utf-8"))
+        except Exception:
+            return None
+        if int(payload.get("exp", 0)) <= int(time.time()):
+            return None
+        if int(payload.get("uid", -1)) != int(user_id):
+            return None
+        return str(payload.get("code") or "") or None
 
     def current_user(request: Request):
         if not hasattr(request.state, "podpay_user"):
@@ -414,6 +521,8 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
                 pod_service.user_token_summary(resolved_db, user["id"]) if user else None
             ),
             "staking_tiers": pod_service.STAKING_TIERS,
+            "partner_levels": pod_service.PARTNER_LEVELS,
+            "earned_pod_bonus_per_pod": pod_service.EARNED_POD_QUOTA_BONUS_IDR,
             "integrations": pod_service.list_integrations(resolved_db, merchant["id"]),
             "active_platforms": [
                 i["platform_name"]
@@ -521,6 +630,80 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             return home_error(request, exc, form=form_values)
         response = RedirectResponse(WORKSPACE_BY_ROLE[outcome["user"]["role"]], status_code=303)
         set_session_cookie(response, outcome["user"])
+        if outcome.get("recovery_code"):
+            set_recovery_flash(response, outcome["user"]["id"], outcome["recovery_code"])
+        return response
+
+    @app.get("/forgot-password", name="forgot_password_page")
+    def forgot_password_page(request: Request):
+        return templates.TemplateResponse(
+            request, "forgot_password.html",
+            {"request": request, "current_user": current_user(request),
+             "error": None, "reset_success": False, "form": {},
+             "new_recovery_code": None, "reset_handle": None},
+        )
+
+    @app.post("/forgot-password", name="forgot_password_submit")
+    def forgot_password_submit(
+        request: Request,
+        handle: str = Form(""),
+        recovery_code: str = Form(""),
+        new_password: str = Form(""),
+    ):
+        form_values = {"handle": handle}
+        try:
+            outcome = pod_service.reset_password_with_recovery_code(
+                resolved_db,
+                handle=handle,
+                recovery_code=recovery_code,
+                new_password=new_password,
+            )
+        except (ValidationError, UserNotFoundError) as exc:
+            return templates.TemplateResponse(
+                request, "forgot_password.html",
+                {"request": request, "current_user": current_user(request),
+                 "error": str(exc), "reset_success": False, "form": form_values,
+                 "new_recovery_code": None, "reset_handle": None},
+                status_code=_error_status(exc),
+            )
+        return templates.TemplateResponse(
+            request, "forgot_password.html",
+            {"request": request, "current_user": current_user(request),
+             "error": None, "reset_success": True, "form": {},
+             "new_recovery_code": outcome["recovery_code"],
+             "reset_handle": outcome["user"]["handle"]},
+        )
+
+    @app.post("/api/forgot-password")
+    def forgot_password_api(payload: ForgotPasswordIn):
+        try:
+            outcome = pod_service.reset_password_with_recovery_code(
+                resolved_db,
+                handle=payload.handle,
+                recovery_code=payload.recovery_code,
+                new_password=payload.new_password,
+            )
+            return outcome
+        except (ValidationError, UserNotFoundError) as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=_error_status(exc))
+
+    @app.post("/account/recovery-code", name="regenerate_recovery_code")
+    def regenerate_recovery_code_form(
+        request: Request,
+        current_password: str = Form(""),
+    ):
+        user = current_user(request)
+        if user is None:
+            return RedirectResponse("/#masuk", status_code=303)
+        target = WORKSPACE_BY_ROLE.get(user["role"], "/")
+        try:
+            outcome = pod_service.regenerate_recovery_code(
+                resolved_db, user_id=user["id"], current_password=current_password,
+            )
+        except (ValidationError, UserNotFoundError):
+            return RedirectResponse(f"{target}?recovery_err=1", status_code=303)
+        response = RedirectResponse(target, status_code=303)
+        set_recovery_flash(response, user["id"], outcome["recovery_code"])
         return response
 
     @app.post("/login", name="login")
@@ -577,8 +760,28 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
         result = None
         if created_order_id is not None:
             result = pod_service.get_order_result(resolved_db, created_order_id, merchant_id=merchant["id"])
+        rec_code = read_recovery_flash(request, user["id"])
+        ctx = merchant_context(request, merchant, result=result)
+        ctx["new_recovery_code"] = rec_code
+        response = templates.TemplateResponse(request, "merchant.html", ctx)
+        if rec_code:
+            response.delete_cookie(RECOVERY_FLASH_COOKIE, path="/")
+        return response
+
+    @app.get("/merchant/level", name="merchant_level_page")
+    def merchant_level_page(request: Request):
+        user, blocked = guard_role(request, "merchant")
+        if blocked is not None:
+            return blocked
+        merchant = pod_service.get_merchant_for_user(resolved_db, user["id"])
+        if merchant is None:
+            return templates.TemplateResponse(
+                request, "home.html",
+                home_context(request, error="Akun merchant ini belum memiliki profil toko."),
+                status_code=400,
+            )
         return templates.TemplateResponse(
-            request, "merchant.html", merchant_context(request, merchant, result=result)
+            request, "merchant_level.html", merchant_context(request, merchant)
         )
 
     @app.post("/orders", name="create_order")
@@ -757,15 +960,81 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             merchant_context(request, updated, success=success),
         )
 
+    @app.post("/merchant/verify", name="merchant_verify_form")
+    def merchant_verify_form(
+        request: Request,
+        store_address: str = Form(""),
+        store_profile_link: str = Form(""),
+    ):
+        user, blocked = guard_role(request, "merchant")
+        if blocked is not None:
+            return blocked
+        own_merchant = pod_service.get_merchant_for_user(resolved_db, user["id"])
+        if own_merchant is None:
+            return templates.TemplateResponse(
+                request, "home.html",
+                home_context(request, error="Akun merchant ini belum memiliki profil toko."),
+                status_code=400,
+            )
+        try:
+            updated = pod_service.verify_merchant_store(
+                resolved_db,
+                merchant_id=own_merchant["id"],
+                store_address=store_address,
+                store_profile_link=store_profile_link,
+            )
+        except (ValidationError, MerchantNotFoundError) as exc:
+            return templates.TemplateResponse(
+                request, "merchant_level.html",
+                merchant_context(request, own_merchant, error=str(exc)),
+                status_code=_error_status(exc),
+            )
+        success = (
+            f"Warung terverifikasi (Gratis Rp0)! Status sekarang: "
+            f"{updated['partner_level']['label']} · Kuota harian aktif "
+            f"Rp{format_idr(updated['effective_kuota_harian_idr'])}/hari."
+        )
+        return templates.TemplateResponse(
+            request, "merchant_level.html",
+            merchant_context(request, updated, success=success),
+        )
+
+    @app.post("/api/merchant/verify")
+    def merchant_verify_api(request: Request, payload: VerifyStoreIn):
+        user = current_user(request)
+        if user is None:
+            return JSONResponse({"detail": "Autentikasi wajib."}, status_code=401)
+        if user["role"] != "merchant":
+            return JSONResponse({"detail": "Khusus role merchant."}, status_code=403)
+        own_merchant = pod_service.get_merchant_for_user(resolved_db, user["id"])
+        if own_merchant is None:
+            return JSONResponse({"detail": "Profil merchant tidak ditemukan."}, status_code=404)
+        try:
+            updated = pod_service.verify_merchant_store(
+                resolved_db,
+                merchant_id=own_merchant["id"],
+                store_address=payload.store_address,
+                store_profile_link=payload.store_profile_link,
+            )
+            return {"merchant": updated}
+        except (ValidationError, MerchantNotFoundError) as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=_error_status(exc))
+
     # ------------------------------------------------------------------
     # Ruang Kerja Kurir (/courier) — guard: courier
     # ------------------------------------------------------------------
     @app.get("/courier", name="courier_workspace")
     def courier_workspace(request: Request):
-        _user, blocked = guard_role(request, "courier")
+        user, blocked = guard_role(request, "courier")
         if blocked is not None:
             return blocked
-        return templates.TemplateResponse(request, "courier.html", courier_context(request))
+        rec_code = read_recovery_flash(request, user["id"])
+        ctx = courier_context(request)
+        ctx["new_recovery_code"] = rec_code
+        response = templates.TemplateResponse(request, "courier.html", ctx)
+        if rec_code:
+            response.delete_cookie(RECOVERY_FLASH_COOKIE, path="/")
+        return response
 
     @app.post("/courier/confirm", name="courier_confirm")
     def courier_confirm(
@@ -838,10 +1107,16 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
     # ------------------------------------------------------------------
     @app.get("/customer", name="customer_workspace")
     def customer_workspace(request: Request):
-        _user, blocked = guard_role(request, "customer")
+        user, blocked = guard_role(request, "customer")
         if blocked is not None:
             return blocked
-        return templates.TemplateResponse(request, "customer.html", customer_context(request))
+        rec_code = read_recovery_flash(request, user["id"])
+        ctx = customer_context(request)
+        ctx["new_recovery_code"] = rec_code
+        response = templates.TemplateResponse(request, "customer.html", ctx)
+        if rec_code:
+            response.delete_cookie(RECOVERY_FLASH_COOKIE, path="/")
+        return response
 
     @app.post("/customer/confirm", name="customer_confirm")
     def customer_confirm(

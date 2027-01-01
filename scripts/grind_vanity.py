@@ -83,7 +83,7 @@ def _save_keypair_files(secret_bytes: list[int], address: str) -> None:
 
     # 1. Simpan keypair vanity baru (format array 64-byte JSON standar Solana).
     VANITY_KEYPAIR_PATH.write_text(
-        json.dumps(secret_bytes, separators=(",", ",")) + "\n", encoding="utf-8"
+        json.dumps(secret_bytes, separators=(",", ":")) + "\n", encoding="utf-8"
     )
 
     # 2. Backup devnet_keypair.json lama bila ada.

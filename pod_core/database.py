@@ -186,13 +186,14 @@ CREATE TABLE IF NOT EXISTS announcements (
 DEMO_ANNOUNCEMENTS = [
     {
         "category": "Program Ekosistem",
-        "title": "Program Genesis Merchant Staking Rp100rb untuk UMKM",
+        "title": "Program Mitra UMKM Gratis — Kuota Harian & Level Mitra Tanpa Deposit",
         "body": (
-            "Semua toko baru langsung aktif di Tier 1 Starter: staking awal "
-            "Rp100.000 dengan Kuota Harian Rp300.000 (3x staking). Butuh kuota "
-            "lebih besar? Top-up staking mulai Rp50.000 dari Ruang Kerja Toko — "
-            "kuota harian naik otomatis 3x lipat dan tier mitramu (Starter, "
-            "Growing, Super) langsung bertambah."
+            "Daftar toko gratis (Rp0) langsung aktif di Level 1 Mitra Baru "
+            "dengan Kuota Harian Rp300.000/hari. Lengkapi verifikasi warung "
+            "(alamat & link Google Maps/GoFood/GrabFood) untuk naik ke Level 2 "
+            "(Rp1.000.000/hari), dan kumpulkan transaksi serta poin POD hasil "
+            "jualan sendiri untuk naik ke Level 3 (Rp3.000.000/hari+) — tanpa "
+            "deposit uang di awal."
         ),
         "is_pinned": 0,
     },
@@ -236,6 +237,7 @@ CREATE TABLE IF NOT EXISTS users (
     total_spend_idr  INTEGER NOT NULL DEFAULT 0 CHECK (total_spend_idr >= 0),
     referred_by_user_id INTEGER REFERENCES users(id),
     password_hash    TEXT,
+    recovery_code_hash TEXT,
     created_at       TEXT    NOT NULL
 );
 """
@@ -265,6 +267,10 @@ CREATE TABLE IF NOT EXISTS merchants (
     kuota_terpakai_idr  INTEGER NOT NULL DEFAULT 0 CHECK (kuota_terpakai_idr >= 0),
     kuota_date          TEXT,
     user_id             INTEGER REFERENCES users(id),
+    store_verified      INTEGER NOT NULL DEFAULT 0 CHECK (store_verified IN (0, 1)),
+    store_address       TEXT,
+    store_profile_link  TEXT,
+    verified_at         TEXT,
     created_at          TEXT    NOT NULL
 );
 """
@@ -450,16 +456,26 @@ def _ensure_merchant_staking_split_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE merchants ADD COLUMN subsidized_staking_idr INTEGER NOT NULL DEFAULT 0 CHECK (subsidized_staking_idr >= 0)")
     if "verified_deposit_staking_idr" not in _column_names(conn, "merchants"):
         conn.execute("ALTER TABLE merchants ADD COLUMN verified_deposit_staking_idr INTEGER NOT NULL DEFAULT 0 CHECK (verified_deposit_staking_idr >= 0)")
-    # Backfill merchant demo: saldo awal Rp100.000 jadi subsidi Genesis.
-    rows = conn.execute("SELECT id, saldo_staking_idr FROM merchants").fetchall()
-    for row in rows:
-        mid = row["id"]
-        saldo = int(row["saldo_staking_idr"] or 0)
-        if saldo > 0:
-            conn.execute(
-                "UPDATE merchants SET subsidized_staking_idr = ?, verified_deposit_staking_idr = 0 WHERE id = ?",
-                (saldo, mid),
-            )
+    # Backfill satu kali (idempoten) untuk baris legacy yang belum punya rincian
+    # split: kedua kolom baru bernilai 0 padahal saldo > 0, maka seluruh saldo
+    # lama dianggap subsidi Genesis.
+    #
+    # PENTING: fungsi ini dipanggil pada SETIAP init_db() (hampir setiap operasi
+    # service). Jangan pernah menimpa baris yang sudah mencatat deposit top-up
+    # terverifikasi — backfill tanpa guard sebelumnya mereset
+    # verified_deposit_staking_idr ke 0 dan menggelembungkan subsidi menjadi
+    # seluruh saldo setiap kali aplikasi/request menyentuh DB, sehingga akuntansi
+    # subsidi Genesis vs deposit top-up menjadi tidak benar.
+    conn.execute(
+        """
+        UPDATE merchants
+        SET subsidized_staking_idr = saldo_staking_idr,
+            verified_deposit_staking_idr = 0
+        WHERE COALESCE(subsidized_staking_idr, 0) = 0
+          AND COALESCE(verified_deposit_staking_idr, 0) = 0
+          AND saldo_staking_idr > 0
+        """
+    )
 
 
 def _init_supply_ledger(conn: sqlite3.Connection) -> None:
@@ -518,6 +534,12 @@ def _ensure_handshake_status_check_constraint(conn: sqlite3.Connection) -> None:
         )
         conn.execute("DROP TABLE pod_orders")
         conn.execute("ALTER TABLE pod_orders_new RENAME TO pod_orders")
+        # DROP TABLE ikut menghapus index sekunder yang menempel pada pod_orders
+        # (idx_pod_orders_merchant_created dan idx_walkin_pin_active). Buat ulang
+        # agar proteksi unik PIN walk-in parsial dan index performa tidak hilang
+        # pada DB hasil migrasi constraint.
+        conn.executescript(INDEX_DDL)
+        _ensure_walkin_pin_unique_index(conn)
     finally:
         conn.execute("PRAGMA foreign_keys = ON")
 
@@ -629,6 +651,22 @@ def _hash_password_local(password: str) -> str:
     )
 
 
+# Password default akun demo bersifat publik (README). Hash PBKDF2-nya mahal
+# dihitung ulang untuk 5 akun demo pada SETIAP init_db (terutama terasa pada
+# suite test yang membuat ratusan DB sementara). Hash yang sama dipakai ulang
+# per proses; verifikasi tetap PBKDF2 normal karena iterasi+salt tersimpan di
+# dalam string hash. Password pengguna asli tetap di-hash dengan salt unik.
+DEMO_DEFAULT_PASSWORD = "demo123"
+_demo_password_hash_cache: str | None = None
+
+
+def _demo_password_hash() -> str:
+    global _demo_password_hash_cache
+    if _demo_password_hash_cache is None:
+        _demo_password_hash_cache = _hash_password_local(DEMO_DEFAULT_PASSWORD)
+    return _demo_password_hash_cache
+
+
 def _ensure_demo_passwords(conn: sqlite3.Connection) -> None:
     """Set password default demo (demo123) untuk akun demo yang belum punya hash.
 
@@ -640,16 +678,54 @@ def _ensure_demo_passwords(conn: sqlite3.Connection) -> None:
         f"SELECT id, handle, password_hash FROM users WHERE handle IN ({','.join('?' for _ in demo_handles)})",
         demo_handles,
     ).fetchall()
+    demo_hash = _demo_password_hash()
     for row in rows:
         if not row["password_hash"]:
             conn.execute(
                 "UPDATE users SET password_hash = ? WHERE id = ?",
-                (_hash_password_local("demo123"), row["id"]),
+                (demo_hash, row["id"]),
             )
 
 
+def _ensure_user_recovery_code_column(conn: sqlite3.Connection) -> None:
+    """Tambahkan kolom users.recovery_code_hash untuk pemulihan akun (idempoten)."""
+    if "recovery_code_hash" not in _column_names(conn, "users"):
+        conn.execute("ALTER TABLE users ADD COLUMN recovery_code_hash TEXT")
+
+
+def _ensure_merchant_verification_columns(conn: sqlite3.Connection) -> None:
+    """Tambahkan kolom verifikasi warung gratis pada tabel merchants (idempoten)."""
+    cols = _column_names(conn, "merchants")
+    if "store_verified" not in cols:
+        conn.execute(
+            "ALTER TABLE merchants ADD COLUMN store_verified INTEGER NOT NULL DEFAULT 0"
+        )
+    if "store_address" not in cols:
+        conn.execute("ALTER TABLE merchants ADD COLUMN store_address TEXT")
+    if "store_profile_link" not in cols:
+        conn.execute("ALTER TABLE merchants ADD COLUMN store_profile_link TEXT")
+    if "verified_at" not in cols:
+        conn.execute("ALTER TABLE merchants ADD COLUMN verified_at TEXT")
+
+
+def _should_seed_demo(db_path: Path) -> bool:
+    """Apakah init_db boleh men-seed merchant & akun demo bawaan.
+
+    Dimatikan bila:
+    - env ``POD_SEED_DEMO=0``; atau
+    - file marker ``.no_demo_seed`` ada di folder DB (mis. ``data/.no_demo_seed``); atau
+    - ``PODPAY_ENV=production`` (kecuali ``POD_SEED_DEMO=1`` eksplisit).
+    """
+    explicit = os.getenv("POD_SEED_DEMO")
+    if explicit is not None:
+        return explicit.strip() == "1"
+    if (db_path.parent / ".no_demo_seed").exists():
+        return False
+    return os.getenv("PODPAY_ENV", "").strip().lower() != "production"
+
+
 def init_db(db_path: str | Path | None = None) -> Path:
-    """Buat tabel bila belum ada, migrasi bila perlu, seed merchant & akun demo."""
+    """Buat tabel bila belum ada, migrasi bila perlu, seed merchant & akun demo (bila aktif)."""
     path = Path(db_path) if db_path is not None else default_db_path()
     conn = connect(path)
     try:
@@ -659,48 +735,52 @@ def init_db(db_path: str | Path | None = None) -> Path:
         _ensure_order_note_column(conn)
         _ensure_user_referral_column(conn)
         _ensure_user_password_hash_column(conn)
+        _ensure_user_recovery_code_column(conn)
         _ensure_claim_failed_pin_attempts_column(conn)
         _ensure_order_failed_pin_attempts_column(conn)
         _ensure_order_chain_sync_status_column(conn)
         _ensure_merchant_staking_split_columns(conn)
+        _ensure_merchant_verification_columns(conn)
         if "user_id" in _column_names(conn, "claims"):
             conn.execute(USER_INDEX_DDL)
         _ensure_walkin_pin_unique_index(conn)
         _ensure_handshake_status_check_constraint(conn)
         _init_supply_ledger(conn)
 
-        if conn.execute("SELECT COUNT(*) FROM merchants").fetchone()[0] == 0:
-            conn.execute(
-                """
-                INSERT INTO merchants
-                    (nama_toko, saldo_staking_idr, subsidized_staking_idr,
-                     verified_deposit_staking_idr, kuota_harian_idr,
-                     kuota_terpakai_idr, kuota_date, created_at)
-                VALUES (?, ?, ?, 0, ?, 0, ?, ?)
-                """,
-                (
-                    DEFAULT_MERCHANT["nama_toko"],
-                    DEFAULT_MERCHANT["saldo_staking_idr"],
-                    DEFAULT_MERCHANT["saldo_staking_idr"],  # subsidi Genesis UMKM
-                    DEFAULT_MERCHANT["kuota_harian_idr"],
-                    today_utc(),
-                    utcnow_iso(),
-                ),
-            )
+        if _should_seed_demo(path):
+            if conn.execute("SELECT COUNT(*) FROM merchants").fetchone()[0] == 0:
+                conn.execute(
+                    """
+                    INSERT INTO merchants
+                        (nama_toko, saldo_staking_idr, subsidized_staking_idr,
+                         verified_deposit_staking_idr, kuota_harian_idr,
+                         kuota_terpakai_idr, kuota_date, created_at)
+                    VALUES (?, ?, ?, 0, ?, 0, ?, ?)
+                    """,
+                    (
+                        DEFAULT_MERCHANT["nama_toko"],
+                        DEFAULT_MERCHANT["saldo_staking_idr"],
+                        DEFAULT_MERCHANT["saldo_staking_idr"],  # subsidi Genesis UMKM
+                        DEFAULT_MERCHANT["kuota_harian_idr"],
+                        today_utc(),
+                        utcnow_iso(),
+                    ),
+                )
 
-        _seed_demo_users(conn)
-        _ensure_demo_passwords(conn)
+            _seed_demo_users(conn)
+            _ensure_demo_passwords(conn)
 
-        # Kaitkan toko demo (id=1) ke akun merchant demo bila belum terhubung.
-        demo = conn.execute("SELECT id FROM users WHERE handle = 'tokodemo'").fetchone()
-        if demo is not None:
-            conn.execute(
-                "UPDATE merchants SET user_id = ? WHERE id = 1 AND user_id IS NULL",
-                (demo[0],),
-            )
+            # Kaitkan toko demo (id=1) ke akun merchant demo bila belum terhubung.
+            demo = conn.execute("SELECT id FROM users WHERE handle = 'tokodemo'").fetchone()
+            if demo is not None:
+                conn.execute(
+                    "UPDATE merchants SET user_id = ? WHERE id = 1 AND user_id IS NULL",
+                    (demo[0],),
+                )
 
-        _seed_demo_integrations(conn)
-        _seed_demo_courier_integrations(conn)
+            _seed_demo_integrations(conn)
+            _seed_demo_courier_integrations(conn)
+
         _seed_announcements(conn)
     finally:
         conn.close()

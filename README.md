@@ -331,11 +331,11 @@ boleh pernah ter-commit.
    wajib cocok peran) -> blok menjadi `CONFIRMED_MINTED`, POD ter-mint & bukti
    Solana dicatat (`ONCHAIN_CONFIRMED` bila Devnet sukses, atau
    `SIMULATED_FALLBACK` saat fallback).
-4. Lihat bloknya di `/explorer`; konfirmasi bagian Kurir sebagai `@kurir_andi`
-   di `/courier`.
-   blok menjadi `CONFIRMED_MINTED`, POD ter-mint & tercatat ke Devnet.
-4. Lihat bloknya di `/explorer`; konfirmasi bagian Kurir sebagai
-   `@kurir_andi` di `/courier`.
+4. Lihat bloknya di `/explorer`. Untuk alur 4-Way Split, *Keluar / Ganti
+   Peran* → tab **Kurir / Courier** → masuk sebagai `@kurir_andi` (password
+   `demo123`) lalu konfirmasi bagian kurir di `/courier` (kurir DELIVERY_APP
+   wajib sudah mengaktifkan integrasi driver platform terkait; akun demo
+   sudah aktif ketiganya).
 
 ### Konfigurasi (Environment Variables)
 
@@ -366,13 +366,24 @@ python app.py
 
 ### Menjalankan Test
 
-Seluruh suite (unit + integrasi web/API, tanpa jaringan) mencakup akun &
-sesi, 3 mode, split/halving, chained hash, handshake, expiry, dual
-milestone, integrasi delivery, workspace, migrasi DB, dan `/explorer`:
+Seluruh suite (unit + integrasi web/API, **tanpa jaringan** — Solana
+memakai klien offline/fake) kini terdiri dari **13 modul / 169 kasus** yang
+mencakup akun & sesi (PBKDF2 + cookie HMAC), 3 mode transaksi, split/halving,
+chained hash v1/v2, handshake dua-fase + outbox, expiry & pelepasan kuota,
+dual milestone, integrasi delivery merchant **dan** driver kurir, referral
+anti-inflasi, staking/top-up & tier, ekosistem halaman depan (ticker,
+bulletin, live feed), PRG/idempotency, audit supply ledger, error logging,
+serta test regresi akuntansi staking, indeks migrasi, dan kebocoran hash:
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
+
+> **Catatan performa:** hash PBKDF2 200.000 iterasi sengaja dipertahankan
+> untuk password pengguna. Pada CPU/laptop lama, suite penuh bisa memakan
+> beberapa menit — ini normal (bukan *hang*). Hash password demo `demo123`
+> yang identik di-cache per proses agar tidak dihitung ulang untuk setiap DB
+> tes; password pengguna asli tetap memakai salt unik.
 
 ---
 
@@ -382,11 +393,25 @@ python -m unittest discover -s tests -v
 - **Sesi:** cookie `podpay_session` HttpOnly SameSite=Lax, HMAC-SHA256 signed. Secret dinamis dari `PODPAY_SESSION_SECRET` atau `data/.session_secret` (32-byte acak, otomatis).
 - **API mutasi tertutup:** semua endpoint mutasi wajib sesi terverifikasi + role cocok; `merchant_id`/`user_id` diabaikan. Tanpa sesi → 401, role salah → 403.
 - **Klaim aman:** `claim_code` 128-bit (`secrets.token_hex(16)`), `failed_pin_attempts` per order dan per claim, lockout setelah 5 percobaan PIN salah (`PinLockedError`, 423).
-- **Supply ledger & hard cap:** `MAX_SUPPLY_POD = 100,000,000` enforced di `mint_total()` (tidak ada `max(1, ...)`). `supply_ledger` melacak `available_supply` → `reserved_supply` → `minted_supply` secara atomik. `total_allocated_supply` menyatukan claims + referral_rewards.
+- **Supply ledger & hard cap:** `MAX_SUPPLY_POD = 100,000,000` enforced di `mint_total()` (tidak ada `max(1, ...)`). `supply_ledger` melacak `available_supply` → `reserved_supply` → `minted_supply` secara atomik. Pelepasan/finalisasi reservasi di-clamp ke saldo `reserved` aktual sehingga invariant `available + reserved + minted = 100.000.000` **tidak pernah rusak**, termasuk pada DB hasil migrasi lintas versi. `total_allocated_supply` membaca total `reserved + minted` ledger; secara invariant angka ini sama dengan jumlah `claims` (order non-EXPIRED) + `referral_rewards`, karena bonus referral dipotong dari porsi Protokol tanpa mint tambahan.
 - **Atomic Solana outbox:** `confirm_claim()` melakukan dua-fase: lock `CONFIRMATION_RESERVED` + `OUTBOX_PENDING` di dalam `BEGIN IMMEDIATE`, panggil Solana di luar lock, finalisasi ke `CONFIRMED_MINTED` + outbox `SENT`/`CONFIRMED`. Mencegah double-submit Memo.
 - **Chain sync status:** `ONCHAIN_CONFIRMED` (Devnet tx nyata) vs `SIMULATED_FALLBACK` (simulasi/offline) ditampilkan sebagai badge di PODPAY Scan.
-- **Staking accounting:** `merchants.subsidized_staking_idr` (subsidi Genesis UMKM Rp100.000) vs `verified_deposit_staking_idr` (deposit top-up terverifikasi).
-- **PIN walk-in unik atomik:** pemeriksaan keunikan di dalam `BEGIN IMMEDIATE` dengan retry otomatis + indeks unik parsial.
+- **Staking accounting:** `merchants.subsidized_staking_idr` (subsidi Genesis UMKM Rp100.000) vs `verified_deposit_staking_idr` (akumulasi deposit top-up terverifikasi). Backfill migrasi bersifat idempoten dan **hanya** menginisialisasi baris yang belum punya split, sehingga top-up tidak pernah tertimpa kembali ke `0`; nilai split bertahan lintas `init_db()`/restart.
+- **PIN walk-in unik atomik:** pemeriksaan keunikan di dalam `BEGIN IMMEDIATE` dengan retry otomatis + indeks unik parsial `idx_walkin_pin_active`.
+- **Hash password tidak pernah keluar API:** semua objek user yang dikembalikan lewat `/api/users`, `/api/users/{id}`, `/api/claims/{code}`, `/api/me`, maupun respons login/register disanitasi oleh `public_user()` sehingga kolom `password_hash` tidak pernah ter-serialisasi ke klien.
+- **Migrasi indeks & constraint aman:** rebuild tabel `pod_orders` saat migrasi CHECK `CONFIRMATION_RESERVED` ikut membuat ulang indeks sekunder (`idx_pod_orders_merchant_created` dan indeks unik walk-in) yang terhapus oleh DROP/RENAME.
+
+### Pembaruan Integritas & Perbaikan Bug Terbaru
+
+Perbaikan berikut dikunci dengan test regresi baru (`tests/test_staking_accounting_regression.py`, `tests/test_user_hash_exposure_regression.py`):
+
+1. **Akuntansi staking tidak lagi tertimpa.** Backfill split subsidi/deposit yang dulu berjalan pada setiap `init_db()` dan mereset `verified_deposit_staking_idr` ke `0` kini hanya menginisialisasi baris yang belum terisi; registrasi merchant baru langsung menyimpan subsidi Genesis Rp100.000 secara eksplisit.
+2. **Indeks unik PIN walk-in tidak hilang** setelah migrasi constraint `CONFIRMATION_RESERVED` — indeks sekunder dibuat ulang setelah rebuild tabel.
+3. **`password_hash` tidak bocor** ke respons JSON publik/otentikasi/claim melalui sanitasi `public_user()`.
+4. **Invariant hard cap suplai diperkuat:** rilis/finalisasi reservasi di-clamp ke saldo reserved aktual, sehingga `available + reserved + minted` selalu `100.000.000` bahkan pada database hasil migrasi lintas versi.
+5. **Konsistensi dokumentasi/UI:** perbaikan countdown walk-in (`30:00`) dan typo TTL walk-in di `BLUEPRINT.md` (30 menit, bukan 3 menit).
+
+> Database dev lokal yang sudah terlanjur terdampak (split staking rata menjadi subsidi penuh dan ledger `available_supply` melampaui cap) dapat diperbaiki dengan menghitung ulang split `subsidi=min(100rb, saldo)`, `verified=saldo-subsidi`, serta ledger dari `claims` + `referral_rewards` — selalu buat backup file `.db` terlebih dahulu.
 
 ---
 
@@ -420,12 +445,25 @@ pod-protocol/
 │   ├── forbidden.html      # Halaman 403 antar-peran
 │   └── base.html           # Layout dasar
 │
-├── tests/                  # Unit & integration test (unittest, tanpa jaringan)
-│   ├── test_pod_protocol.py
-│   ├── test_sessions_workspaces.py
-│   └── test_merchant_integrations.py
+├── tests/                  # 13 modul / 169 kasus unittest (tanpa jaringan)
+│   ├── test_pod_protocol.py             # Core: 3 mode, split/halving, hash, handshake, expiry, milestone
+│   ├── test_sessions_workspaces.py      # Sesi cookie, registrasi, 3 workspace, E2E 3 portal
+│   ├── test_security_hardening.py       # Auth PBKDF2, 401/403, lockout PIN, hard cap, status chain
+│   ├── test_audit_hardening.py          # Supply ledger, atomic outbox, lockout, hash v2, split staking
+│   ├── test_handshake_error_logging.py  # Handshake nominal besar, migrasi DB lama, data/error.log
+│   ├── test_merchant_integrations.py    # Integrasi GoFood/Grab/Shopee per merchant + gating platform
+│   ├── test_courier_integrations.py     # Integrasi driver kurir + gating klaim DELIVERY_APP
+│   ├── test_referrals.py                # Referral anti-inflasi 2% + kartu referral di workspace
+│   ├── test_staking_topup.py            # Tier staking, top-up, kuota 3x, form & API
+│   ├── test_homepage_ecosystem.py       # Ticker halving, bulletin, live feed
+│   ├── test_prg_idempotency.py          # PRG + idempotency key anti duplikat order
+│   ├── test_staking_accounting_regression.py  # Regresi split staking, indeks migrasi, invariant ledger
+│   └── test_user_hash_exposure_regression.py  # Regresi kebocoran password_hash via API
 │
-├── data/                   # [git-ignored] Database lokal pod_mvp.db
+├── scripts/
+│   └── grind_vanity.py     # Generator alamat vanity Solana multi-core (utilitas opsional)
+│
+├── data/                   # [git-ignored] Database lokal pod_mvp.db (+ .session_secret, error.log)
 └── devnet_keypair.json     # [git-ignored] Wallet Devnet proyek — RAHASIA
 ```
 
@@ -497,12 +535,22 @@ Keputusan berikut **diabadikan sebagai arah arsitektur produksi/mainnet** (MVP s
   konfigurasi alat lokal (mis. `opencode.json`) dapat berisi API key —
   file itu di-ignore, tetapi cabut/putar kuncinya bila pernah dibagikan
   ke siapa pun.
-- **Login demo belum memakai password** dan pilihan akun di form klaim
-  bersifat demo — jangan gunakan apa adanya di produksi. Ganti
-  `PODPAY_SESSION_SECRET` dan aktifkan `PODPAY_COOKIE_SECURE=1` di HTTPS.
+- **Login & akun demo.** Semua akun demo (`@tokodemo`, `@kurir_andi`,
+  `@sari`, `@budi`, `@kurir_rina`) memakai password/PIN `demo123` (tersimpan
+  sebagai hash PBKDF2, bukan plaintext). Tombol *login cepat demo* tanpa
+  password hanya tampil bila `POD_DEMO_LOGIN=1` (default aktif untuk
+  lokal/test, nonaktif otomatis saat `PODPAY_ENV=production`). Form klaim
+  tidak lagi berisi pilihan akun bebas — identitas selalu diambil dari sesi
+  cookie. Sebelum produksi: ganti seluruh password demo, set
+  `PODPAY_SESSION_SECRET` eksplisit, dan aktifkan `PODPAY_COOKIE_SECURE=1`
+  di HTTPS.
 - **PIN aplikasi disimpan apa adanya** sesuai model data MVP (PIN memang
-  rahasia sesaat). Produksi: simpan hanya HMAC/PIN-hash, dan batasi
-  percobaan PIN konfirmasi.
+  rahasia sesaat). Percobaan PIN konfirmasi **sudah dibatasi**:
+  `MAX_PIN_ATTEMPTS = 5` yang dihitung per order *dan* per claim; setelah
+  batas tercapai klaim terkunci (`PinLockedError`, HTTP 423) termasuk untuk
+  PIN yang benar berikutnya. Pekerjaan produksi yang tersisa: simpan PIN
+  hanya sebagai HMAC/PIN-hash (bukan plaintext) dan batasi endpoint audit
+  `GET /api/admin/error-log` ke akses admin/localhost.
 
 ## Dokumentasi Lengkap: BLUEPRINT.md
 

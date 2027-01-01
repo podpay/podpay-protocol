@@ -248,7 +248,7 @@ pada form konfirmasi.
 | PIN Tahap 1 | PIN resmi aplikasi | PIN resmi aplikasi | **Dynamic Counter PIN 4-digit** dari sistem |
 | Split | 4-way 50/30/15/5 | 3-way 65/25/10 | 3-way 65/25/10 |
 | Kurir | ada (QR Kurir) | tidak ada | tidak ada |
-| Kedaluwarsa handshake | 60 menit | 60 menit | **3 menit** (`expires_at`) |
+| Kedaluwarsa handshake | 60 menit | 60 menit | **30 menit** (`expires_at`) |
 
 Ruang Kerja Toko (`/merchant`, khusus role merchant) menampilkan pilihan
 mode; field aplikasi disembunyikan untuk DIRECT_WALKIN, dan hasil walk-in
@@ -594,10 +594,35 @@ Keputusan berikut diabadikan sebagai arah arsitektur fase produksi/mainnet (MVP 
 - **Tahap 1 — Akumulasi suplai & utilitas (tanpa trading bebas):** fokus akumulasi suplai dan utilitas voucher/loyalti warung (**1 POD = Rp 1.000 nilai acuan internal**). **Trading bebas tidak dibuka** saat suplai masih kecil (mencegah volatilitas/serangan likuiditas dini).
 - **Tahap 2 — Locked Liquidity Pool (DEX Solana):** porsi **Kas Protokol (3%–8%)** yang terakumulasi otomatis dialokasikan untuk membuka **locked liquidity pool di DEX Solana** setelah cadangan suplai & kas protokol mencapai ambang likuiditas yang sehat.
 
-### 10.4 3-Tier Account Recovery Logic (Fase Produksi)
-- **Lapisan 1 (Cepat):** OTP HP/Email + **PIN 6-digit**.
-- **Lapisan 2 (Sosial/Guardian):** Kontak Darurat / Guardian dengan **cooling period** (penundaan aman) sebelum pemulihan.
-- **Lapisan 3 (Self-custody):** **Ekspor kunci dompet mandiri** (user memegang kendali penuh).
+### 10.4 Roadmap Pemulihan Akun Bertahap (Account Recovery)
+
+Agar pengguna awam (UMKM, kurir, konsumen) tidak kehilangan akun maupun saldo `$POD` bila lupa login/PIN, pemulihan akun dibangun bertahap:
+
+- **Tahap 1 — Devnet / MVP (SUDAH TERIMPLEMENTASI):**
+  - **Kode Pemulihan 60-bit (`POD-XXXX-XXXX-XXXX`)**: otomatis dibuat saat registrasi (`users.recovery_code_hash` disimpan sebagai salted SHA-256, tidak pernah keluar lewat API publik `public_user()`). Ditampilkan **hanya sekali** pada banner workspace (`_recovery_banner.html`, cookie HttpOnly bertanda tangan HMAC yang langsung dihapus setelah dibaca) lengkap dengan tombol **Salin Kode** dan pintasan **Simpan ke WA**.
+  - **Halaman Lupa Password/PIN (`/forgot-password` & `POST /api/forgot-password`)**: verifikasi Username/No. HP + Kode Pemulihan untuk menyetel Password/PIN baru; kode pemulihan lama otomatis **dirotasi** menjadi kode baru agar tidak bisa dipakai ulang.
+  - **Rotasi Mandiri (`POST /account/recovery-code`)**: user yang sedang login dapat membuat ulang Kode Pemulihan dengan mengonfirmasi password saat ini.
+  - **Pencegahan Lupa di UI**: tombol **Lihat / Sembunyi** pada kolom password/PIN serta atribut `autocomplete` (`username`, `current-password`, `new-password`) agar pengelola sandi browser HP (Google/iCloud) dapat menyimpan login secara otomatis.
+- **Tahap 2 — Pilot & Produksi Awal (Rencana Berikutnya):**
+  - **OTP WhatsApp / Email (6-digit, berlaku 5 menit):** reset PIN/password langsung lewat WhatsApp (prioritas utama pasar Indonesia) atau Email (SMTP/Resend/Brevo) tanpa wajib menyimpan kode manual.
+  - **Lupa Username / Akun:** pencarian akun berdasarkan nomor WA/Email terdaftar (mengirim pengingat handle langsung ke WA/Email user, tanpa membocorkan data di layar publik).
+- **Tahap 3 — Mainnet / Saldo Besar (3-Tier Account Recovery Penuh):**
+  - **Lapisan 1 (Cepat):** OTP WhatsApp/HP/Email + **PIN 6-digit** + Kode Pemulihan.
+  - **Lapisan 2 (Sosial/Guardian):** Kontak Darurat / Guardian dengan **cooling period** (penundaan aman 24–48 jam) sebelum pemulihan bila nomor HP hilang/hangus.
+  - **Lapisan 3 (Self-custody):** **Ekspor kunci dompet mandiri** (user memegang kendali penuh atas wallet Solana).
+
+### 10.5 Model Kuota Harian & Level Mitra Ramah UMKM (Tanpa Deposit Awal)
+
+Untuk menghindari stigma *scam* deposit di mata UMKM awam serta menjaga kepatuhan regulasi:
+
+- **Tahap 1 — Devnet / Pilot (SUDAH TERIMPLEMENTASI):**
+  - **Level 1 — Mitra Baru (Rp0):** Kuota dasar Rp300.000/hari langsung aktif saat mendaftar.
+  - **Level 2 — Warung Terverifikasi (Rp0):** Lengkapi alamat & link Google Maps/GoFood/GrabFood/ShopeeFood di halaman khusus `/merchant/level` (`POST /merchant/verify`) → kuota dasar naik ke **Rp1.000.000/hari**.
+  - **Level 3 — Warung Terpercaya (Rp0):** Otomatis aktif bila mencapai **≥50 transaksi sukses dari ≥20 pembeli unik dalam 30 hari** → kuota dasar naik ke **Rp3.000.000/hari**.
+  - **Bonus Kuota Poin POD Toko (Earned POD Boost):** Setiap **1 POD** hasil jualan/referral toko otomatis menambah **`+Rp3.000/hari`** ke kuota harian.
+  - Dashboard utama `/merchant` hanya menampilkan 1 ringkasan level aktif + tombol menuju `/merchant/level` agar kasir tetap sederhana dan cepat dipakai.
+- **Tahap 2 — Fase Komersial / Voucher Antar-Warung (Rencana Berikutnya):**
+  - **Saldo Kredit Poin Prabayar** (ala Dompet Kredit Driver Grab, isi mulai Rp10.000–Rp25.000) dengan potongan biaya promosi kecil per transaksi sah sebagai *Cash-In Protocol Fee* (*Negative EV* anti-gestun) sekaligus kas penebusan voucher lintas warung.
 
 ## 11. Menjalankan & Menguji
 

@@ -1,0 +1,172 @@
+{% extends "base.html" %}
+{% block title %}Level Mitra &amp; Kuota Gratis — PODPAY{% endblock %}
+
+{% block content %}
+{% include "_header.html" %}
+
+<main class="max-w-4xl mx-auto px-4 py-5 space-y-5">
+  <div class="flex items-center justify-between gap-3">
+    <a href="/merchant" class="inline-flex items-center gap-1.5 text-sm font-semibold text-indigo-700 hover:text-indigo-900 bg-white border border-slate-200 rounded-xl px-3.5 py-2 shadow-sm">
+      ← Kembali ke Kasir Toko
+    </a>
+    <span class="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700">100% Gratis · Tanpa Deposit</span>
+  </div>
+
+  {% if error %}
+  <div class="bg-red-50 border border-red-200 text-red-800 rounded-xl px-4 py-3 text-sm" role="alert">{{ error }}</div>
+  {% endif %}
+  {% if success %}
+  <div class="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-4 py-3 text-sm flex flex-wrap items-center justify-between gap-2" role="status">
+    <span>{{ success }}</span>
+    <a href="/merchant" class="font-bold underline text-emerald-900 whitespace-nowrap">Kembali ke Kasir →</a>
+  </div>
+  {% endif %}
+
+  <!-- Status Level Saat Ini -->
+  <section class="bg-slate-900 text-white rounded-3xl shadow-sm p-6">
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="text-[11px] uppercase tracking-wider font-bold text-indigo-300">Status Mitra Anda</span>
+      <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">Aktif</span>
+      {% if merchant.store_verified %}
+      <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-500/25 text-indigo-200 border border-indigo-400/30">✓ Warung Terverifikasi</span>
+      {% endif %}
+    </div>
+    <h1 class="text-2xl sm:text-3xl font-extrabold mt-2">{{ merchant.partner_level.label }}</h1>
+    <p class="text-sm text-slate-300 mt-1">{{ merchant.nama_toko }} — kuota harian Anda naik otomatis tanpa perlu setor uang di awal.</p>
+
+    <div class="grid sm:grid-cols-3 gap-3 mt-5">
+      <div class="bg-white/10 rounded-2xl p-4">
+        <p class="text-[11px] uppercase tracking-wide text-slate-300">Kuota Harian Aktif</p>
+        <p class="text-xl font-extrabold text-white mt-0.5">Rp{{ merchant.effective_kuota_harian_idr | idr }}</p>
+        <p class="text-[11px] text-slate-400 mt-0.5">Reset otomatis setiap hari</p>
+      </div>
+      <div class="bg-white/10 rounded-2xl p-4">
+        <p class="text-[11px] uppercase tracking-wide text-slate-300">Bonus dari Poin POD Toko</p>
+        <p class="text-xl font-extrabold text-emerald-300 mt-0.5">+Rp{{ merchant.reputation.earned_pod_quota_bonus_idr | idr }}</p>
+        <p class="text-[11px] text-slate-400 mt-0.5">Dari {{ merchant.reputation.earned_pod }} POD hasil jualan sendiri</p>
+      </div>
+      <div class="bg-white/10 rounded-2xl p-4">
+        <p class="text-[11px] uppercase tracking-wide text-slate-300">Sisa Kuota Hari Ini</p>
+        <p class="text-xl font-extrabold text-indigo-200 mt-0.5">Rp{{ merchant.sisa_kuota_harian_idr | idr }}</p>
+        <p class="text-[11px] text-slate-400 mt-0.5">Terpakai Rp{{ merchant.kuota_terpakai_idr | idr }} ({{ merchant.persen_terpakai }}%)</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3 Tingkatan Level Mitra & Syaratnya -->
+  <section class="bg-white rounded-3xl shadow-sm p-6">
+    <h2 class="font-extrabold text-lg">Cara &amp; Syarat Kenaikan Level Mitra</h2>
+    <p class="text-xs text-slate-500 mt-1 mb-4">Semakin lengkap profil warung dan semakin aktif melayani pelanggan, semakin besar kuota harian Anda — semuanya gratis (Rp0).</p>
+
+    <div class="space-y-3">
+      {% for lv in partner_levels %}
+      <div class="border rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center gap-3 {% if merchant.partner_level.level == lv.level %}border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-300{% elif merchant.partner_level.level > lv.level %}border-emerald-200 bg-emerald-50/40{% else %}border-slate-200 bg-slate-50{% endif %}">
+        <div class="flex-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-extrabold text-base">{{ lv.label }}</span>
+            {% if merchant.partner_level.level == lv.level %}
+            <span class="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-600 text-white">Level Anda Saat Ini</span>
+            {% elif merchant.partner_level.level > lv.level %}
+            <span class="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-600 text-white">✓ Tercapai</span>
+            {% else %}
+            <span class="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-600">Target Berikutnya</span>
+            {% endif %}
+          </div>
+          <p class="text-xs text-slate-600 mt-1"><strong>Syarat:</strong> {{ lv.requirement }}</p>
+        </div>
+        <div class="sm:text-right shrink-0">
+          <p class="text-[11px] uppercase text-slate-400">Kuota Dasar</p>
+          <p class="font-extrabold text-base text-slate-900">Rp{{ lv.base_quota_idr | idr }}<span class="text-xs font-normal text-slate-500">/hari</span></p>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <!-- Form Verifikasi Warung Asli (Level 2 Gratis) -->
+  <section id="verifikasi-warung" class="bg-white rounded-3xl shadow-sm p-6 scroll-mt-24">
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+      <h2 class="font-extrabold text-lg">
+        {% if merchant.store_verified %}Data Warung Terverifikasi{% else %}Langkah Cepat: Verifikasi Warung Asli (Gratis Rp0){% endif %}
+      </h2>
+      {% if merchant.store_verified %}
+      <span class="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full">✓ Aktif sejak {{ merchant.verified_at | wib }}</span>
+      {% else %}
+      <span class="text-xs font-bold text-indigo-700 bg-indigo-50 px-3 py-1 rounded-full">Langsung Buka Kuota Rp1.000.000/hari</span>
+      {% endif %}
+    </div>
+    <p class="text-xs text-slate-500 mb-4">Cukup isi alamat warung dan tautan Google Maps, GoFood, GrabFood, ShopeeFood, atau media sosial warung Anda.</p>
+
+    <form method="post" action="/merchant/verify" class="space-y-4">
+      <div class="grid sm:grid-cols-2 gap-4">
+        <div>
+          <label for="store_address" class="block text-sm font-semibold mb-1">Alamat / Patokan Lokasi Warung</label>
+          <input id="store_address" name="store_address" required minlength="6" maxlength="200" value="{{ merchant.store_address }}" placeholder="mis. Jl. Merdeka No. 12, depan Kampus" class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <div>
+          <label for="store_profile_link" class="block text-sm font-semibold mb-1">Link Google Maps / GoFood / GrabFood / IG Warung</label>
+          <input id="store_profile_link" name="store_profile_link" required minlength="6" maxlength="300" value="{{ merchant.store_profile_link }}" placeholder="mis. https://maps.app.goo.gl/... atau nama outlet" class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+      </div>
+      <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold px-6 py-3 rounded-xl">
+        {% if merchant.store_verified %}Simpan Perubahan Data Warung{% else %}Verifikasi Warung &amp; Naik ke Level 2 (Gratis){% endif %}
+      </button>
+    </form>
+  </section>
+
+  <!-- Bonus Otomatis Poin POD & Progres Level 3 -->
+  <section class="grid sm:grid-cols-2 gap-4">
+    <div class="bg-white rounded-3xl shadow-sm p-5">
+      <p class="text-[11px] uppercase tracking-wide font-bold text-emerald-700">Bonus Kuota dari Poin POD Toko</p>
+      <p class="text-2xl font-extrabold text-slate-900 mt-1">+Rp{{ merchant.reputation.earned_pod_quota_bonus_idr | idr }}<span class="text-xs font-normal text-slate-500">/hari</span></p>
+      <p class="text-xs text-slate-600 mt-2">
+        Setiap kali transaksi selesai dikonfirmasi pembeli, toko mendapat <strong>15%–25% Poin POD</strong>. Setiap <strong>1 POD</strong> milik toko otomatis menambah kuota harian sebesar <strong>+Rp{{ earned_pod_bonus_per_pod | idr }}</strong> — tanpa keluar uang dari kantong.
+      </p>
+      <p class="text-xs font-semibold text-emerald-700 mt-3">Total Poin POD Toko saat ini: {{ merchant.reputation.earned_pod }} POD</p>
+    </div>
+
+    <div class="bg-white rounded-3xl shadow-sm p-5">
+      <p class="text-[11px] uppercase tracking-wide font-bold text-indigo-700">Progres Otomatis Level 3 (30 Hari)</p>
+      <p class="text-xs text-slate-500 mt-1">Jika kedua target tercapai, kuota dasar otomatis naik menjadi <strong>Rp3.000.000/hari</strong>.</p>
+      {% set tx_pct = ((merchant.reputation.confirmed_tx_30d * 100) // merchant.reputation.tx_target) if merchant.reputation.tx_target else 0 %}
+      {% set cust_pct = ((merchant.reputation.unique_customers_30d * 100) // merchant.reputation.customers_target) if merchant.reputation.customers_target else 0 %}
+      <div class="mt-3 space-y-3">
+        <div>
+          <div class="flex justify-between text-xs mb-1">
+            <span class="font-medium text-slate-600">Transaksi sukses</span>
+            <span class="font-bold">{{ merchant.reputation.confirmed_tx_30d }} / {{ merchant.reputation.tx_target }}</span>
+          </div>
+          <div class="h-2 bg-slate-200 rounded-full overflow-hidden"><div class="h-full bg-indigo-600 rounded-full" style="width: {{ tx_pct if tx_pct <= 100 else 100 }}%"></div></div>
+        </div>
+        <div>
+          <div class="flex justify-between text-xs mb-1">
+            <span class="font-medium text-slate-600">Pembeli unik</span>
+            <span class="font-bold">{{ merchant.reputation.unique_customers_30d }} / {{ merchant.reputation.customers_target }}</span>
+          </div>
+          <div class="h-2 bg-slate-200 rounded-full overflow-hidden"><div class="h-full bg-emerald-500 rounded-full" style="width: {{ cust_pct if cust_pct <= 100 else 100 }}%"></div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Pertanyaan Umum (Bahasa Awam) -->
+  <section class="bg-white rounded-3xl shadow-sm p-6">
+    <h2 class="font-bold text-base mb-3">Pertanyaan yang Sering Ditanyakan</h2>
+    <div class="space-y-3 text-xs text-slate-600">
+      <div class="bg-slate-50 rounded-xl p-3.5">
+        <p class="font-bold text-slate-800">Apakah warung harus setor uang / deposit dulu?</p>
+        <p class="mt-1">Tidak. Pendaftaran sampai kenaikan ke Level 1, Level 2, dan Level 3 sepenuhnya gratis (Rp0). Anda cukup melengkapi info warung dan melayani pembeli seperti biasa.</p>
+      </div>
+      <div class="bg-slate-50 rounded-xl p-3.5">
+        <p class="font-bold text-slate-800">Kenapa ada batas kuota harian?</p>
+        <p class="mt-1">Untuk menjaga ekosistem tetap jujur agar tidak ada akun palsu yang membuat transaksi fiktif. Jika warung Anda ramai, kuota otomatis naik lewat verifikasi warung, riwayat jualan, dan poin POD toko.</p>
+      </div>
+      <div class="bg-slate-50 rounded-xl p-3.5">
+        <p class="font-bold text-slate-800">Kalau pembeli tidak jadi konfirmasi PIN, apakah kuota saya hangus?</p>
+        <p class="mt-1">Tidak hangus. Jika lewat batas waktu (30 menit walk-in / 60 menit delivery) tanpa konfirmasi, kuota otomatis dikembalikan ke sisa kuota hari ini.</p>
+      </div>
+    </div>
+  </section>
+</main>
+<footer class="text-center text-[11px] text-slate-400 pb-6">PODPAY · Level Mitra UMKM Tanpa Deposit</footer>
+{% endblock %}

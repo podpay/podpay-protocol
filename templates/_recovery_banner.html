@@ -1,0 +1,21 @@
+{% if new_recovery_code %}
+<section id="recovery-code-banner" class="bg-amber-50 border-2 border-amber-300 rounded-2xl p-5 shadow-sm" role="status">
+  <div class="flex flex-wrap items-start justify-between gap-3">
+    <div>
+      <span class="text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-amber-200 text-amber-900">Penting · Hanya Tampil Sekali</span>
+      <h2 class="font-extrabold text-base text-amber-950 mt-2">Simpan Info Login &amp; Kode Pemulihan Akun Anda</h2>
+      <p class="text-xs text-amber-900/90 mt-1">
+        Username login Anda: <strong class="font-mono">@{{ current_user.handle }}</strong>.
+        Simpan <strong>Kode Pemulihan</strong> di bawah ini di catatan HP atau WhatsApp pribadi agar akun bisa dipulihkan jika suatu saat lupa PIN/password.
+      </p>
+    </div>
+  </div>
+  <div class="mt-3 flex flex-wrap items-center gap-2 bg-white border border-amber-200 rounded-xl p-3">
+    <code id="recovery-code-value" class="font-mono font-extrabold text-base sm:text-lg tracking-wider text-slate-900 select-all">{{ new_recovery_code }}</code>
+    <div class="ml-auto flex flex-wrap gap-2">
+      <button type="button" onclick="(function(btn){var t=document.getElementById('recovery-code-value').textContent.trim(); if(navigator.clipboard){navigator.clipboard.writeText(t);} btn.textContent='✓ Tersalin!'; setTimeout(function(){btn.textContent='Salin Kode';},2000);})(this)" class="bg-slate-900 hover:bg-slate-700 text-white text-xs font-bold px-3.5 py-2 rounded-lg">Salin Kode</button>
+      <a href="https://wa.me/?text={{ ('Akun PODPAY saya%0AUsername: @' ~ current_user.handle ~ '%0AKode Pemulihan: ' ~ new_recovery_code) }}" target="_blank" rel="noopener" class="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3.5 py-2 rounded-lg">Simpan ke WA</a>
+    </div>
+  </div>
+</section>
+{% endif %}

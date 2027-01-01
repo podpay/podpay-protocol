@@ -5,11 +5,13 @@
 <div class="bg-slate-950 text-slate-100 min-h-screen">
   <header class="border-b border-slate-800 sticky top-0 bg-slate-950/90 backdrop-blur z-10">
     <div class="max-w-6xl mx-auto px-4 py-3 flex items-center gap-3">
-      <div class="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold text-xs">PAY</div>
-      <div>
-        <h1 class="font-bold leading-tight">PODPAY Scan</h1>
-        <p class="text-[11px] text-slate-400 leading-tight">Explorer publik ala Solscan · cluster devnet</p>
-      </div>
+      <a href="/" class="flex items-center gap-3 shrink-0">
+        <img src="/static/favicon-192x192.png" alt="PODPAY" class="w-10 h-10 object-contain shrink-0" />
+        <div>
+          <h1 class="font-bold leading-tight">PODPAY Scan</h1>
+          <p class="text-[11px] text-slate-400 leading-tight">Explorer publik ala Solscan · cluster devnet</p>
+        </div>
+      </a>
       <nav class="ml-auto flex gap-2 text-sm font-semibold items-center flex-wrap justify-end">
         {% if current_user %}
         <a href="{{ '/' + current_user.role }}" class="px-3 py-1.5 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white">Ruang Kerja @{{ current_user.handle }}</a>
@@ -50,18 +52,29 @@
       </div>
     </section>
 
+    <!-- Pencarian & Filter Blok -->
+    <section class="flex flex-wrap gap-2 items-center">
+      <input id="explorer-search" type="search" placeholder="Cari blok (#), order ID, hash, platform, atau handle..." class="flex-1 min-w-[220px] bg-slate-900 border border-slate-700 text-slate-100 placeholder-slate-500 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+      <select id="explorer-status" aria-label="Filter status blok" class="bg-slate-900 border border-slate-700 text-slate-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+        <option value="">Semua Status</option>
+        <option value="CONFIRMED_MINTED">CONFIRMED_MINTED</option>
+        <option value="AWAITING_HANDSHAKE">AWAITING_HANDSHAKE</option>
+        <option value="EXPIRED">EXPIRED</option>
+      </select>
+    </section>
+
     <!-- Daftar blok -->
-    <section class="space-y-3">
+    <section id="explorer-blocks" class="space-y-3">
       {% if blocks %}
       {% for b in blocks %}
-      <article class="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5">
+      <article data-block-card data-status="{{ b.handshake_status }}" class="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5">
         <div class="flex flex-wrap items-center gap-2">
           <a href="/explorer" class="font-extrabold text-lg text-indigo-300 hover:text-indigo-200">#{{ b.block_number }}</a>
           <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-800 text-slate-200">{{ b.tx_mode }}</span>
           <span class="text-[10px] font-bold px-2 py-0.5 rounded-full {% if b.handshake_status == 'CONFIRMED_MINTED' %}bg-emerald-500/15 text-emerald-300{% elif b.handshake_status == 'EXPIRED' %}bg-red-500/15 text-red-300{% else %}bg-amber-500/15 text-amber-300{% endif %}">{{ b.handshake_status }}</span>
           <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">{{ b.platform }}</span>
           <span class="text-sm font-semibold">{{ b.order_id }}</span>
-          <span class="ml-auto text-xs text-slate-500">{{ b.created_at }}</span>
+          <span class="ml-auto text-xs text-slate-400">{{ b.created_at | wib }}</span>
         </div>
 
         <dl class="grid md:grid-cols-2 gap-x-6 gap-y-1.5 mt-3 text-xs">
@@ -95,7 +108,7 @@
           <span class="text-[11px] px-2 py-1 rounded-lg bg-slate-800 border border-slate-700">
             <span class="capitalize text-slate-400">{{ c.role }}</span>
             <strong class="ml-1">{{ c.token_amount }} POD</strong>
-            <span class="text-slate-500">· {% if c.user_handle %}@{{ c.user_handle }}{% elif c.recipient_name_or_wallet %}{{ c.recipient_name_or_wallet }}{% else %}belum diklaim{% endif %} · {{ c.status | upper }}</span>
+            <span class="text-slate-500">· {% if c.user_handle %}@{{ c.user_handle | mask_handle }}{% elif c.recipient_name_or_wallet %}{{ c.recipient_name_or_wallet }}{% else %}belum diklaim{% endif %} · {{ c.status | upper }}</span>
           </span>
           {% endfor %}
         </div>
@@ -110,4 +123,25 @@
   </main>
   <footer class="text-center text-[11px] text-slate-600 pb-6">PODPAY Scan · Unified Chained Hash · "Don't trust promises, verify every delivery"</footer>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var q = document.getElementById("explorer-search");
+  var st = document.getElementById("explorer-status");
+  var cards = document.querySelectorAll("[data-block-card]");
+  function filter() {
+    var term = (q && q.value ? q.value : "").trim().toLowerCase();
+    var status = st ? st.value : "";
+    cards.forEach(function (card) {
+      var okStatus = !status || card.getAttribute("data-status") === status;
+      var okTerm = !term || card.textContent.toLowerCase().indexOf(term) !== -1;
+      card.style.display = (okStatus && okTerm) ? "" : "none";
+    });
+  }
+  if (q) q.addEventListener("input", filter);
+  if (st) st.addEventListener("change", filter);
+})();
+</script>
 {% endblock %}

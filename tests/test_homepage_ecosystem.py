@@ -81,7 +81,7 @@ class TestAnnouncementsAndFeedService(HomeBase):
         announcements = pod_service.list_announcements(self.db, limit=10)
         self.assertEqual(len(announcements), 3)
         titles = [a["title"] for a in announcements]
-        self.assertIn("Program Genesis Merchant Staking Rp100rb untuk UMKM", titles)
+        self.assertIn("Program Mitra UMKM Gratis — Kuota Harian & Level Mitra Tanpa Deposit", titles)
         self.assertIn("Panduan Klaim Bonus Pengantaran Kurir", titles)
         self.assertIn("Cara Kerja 2-Step Handshake", titles)
         # Pengumuman ter-pin (handshake) tampil paling atas.
@@ -144,7 +144,7 @@ class TestHomepageWeb(HomeBase):
         # Bulletin: 3 pengumuman awal
         self.assertIn('id="bulletin"', page.text)
         self.assertIn("PODPAY Bulletin", page.text)
-        self.assertIn("Program Genesis Merchant Staking Rp100rb untuk UMKM", page.text)
+        self.assertIn("Program Mitra UMKM Gratis — Kuota Harian &amp; Level Mitra Tanpa Deposit", page.text)
         self.assertIn("Panduan Klaim Bonus Pengantaran Kurir", page.text)
         self.assertIn("Cara Kerja 2-Step Handshake", page.text)
         # Live feed kosong secara jujur sebelum ada transaksi terkonfirmasi.
