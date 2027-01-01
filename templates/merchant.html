@@ -508,10 +508,16 @@
       ctx.font = "600 12px system-ui, -apple-system, sans-serif";
       ctx.fillText("Scan QR untuk konfirmasi & klaim poin PODPAY", card.width / 2, 522);
 
-      var link = document.createElement("a");
       var safeOrder = orderId.replace(/[^A-Za-z0-9_-]/g, "_");
-      link.download = "PODPAY-" + safeOrder + "-" + targetId + ".png";
-      link.href = card.toDataURL("image/png");
+      var fileName = "PODPAY-" + safeOrder + "-" + targetId + ".png";
+      var dataUrl = card.toDataURL("image/png");
+      if (window.PODPAYAndroid && typeof window.PODPAYAndroid.saveBase64Png === "function") {
+        window.PODPAYAndroid.saveBase64Png(dataUrl, fileName);
+        return;
+      }
+      var link = document.createElement("a");
+      link.download = fileName;
+      link.href = dataUrl;
       link.click();
     });
   });

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="podpay_navy">#0F172A</color>
+    <color name="podpay_indigo">#4F46E5</color>
+    <color name="podpay_emerald">#10B981</color>
+    <color name="podpay_white">#FFFFFF</color>
+    <color name="podpay_slate_300">#CBD5E1</color>
+</resources>
