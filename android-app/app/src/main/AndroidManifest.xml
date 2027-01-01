@@ -14,6 +14,20 @@
         android:name="android.hardware.camera.flash"
         android:required="false" />
 
+    <!-- Android 11+ Package Visibility: daftar resmi 3 aplikasi delivery merchant & driver Indonesia -->
+    <queries>
+        <!-- Merchant apps: GoBiz, GrabMerchant, Shopee Partner -->
+        <package android:name="com.gojek.resto" />
+        <package android:name="com.grab.merchant" />
+        <package android:name="com.shopeepay.merchant" />
+        <package android:name="com.shopeepay.merchant.id" />
+        <package android:name="com.shopee.foody.merchant.id" />
+        <!-- Driver apps: GoPartner, Grab Driver, ShopeeFood Driver -->
+        <package android:name="com.gojek.partner" />
+        <package android:name="com.grabtaxi.driver2" />
+        <package android:name="com.shopee.foody.driver.id" />
+    </queries>
+
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"

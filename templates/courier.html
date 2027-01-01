@@ -50,9 +50,17 @@
 
   <!-- Integrasi Aplikasi Driver (GoFood/Grab/Shopee Driver) -->
   <section id="integrasi-driver" class="bg-white rounded-2xl shadow-sm p-5">
-    <div class="flex flex-wrap items-baseline gap-x-3 mb-1">
-      <h2 class="font-bold text-lg">Integrasi Aplikasi Driver</h2>
-      <span class="text-xs text-slate-500">Aktifkan aplikasi delivery yang terpasang di HP-mu agar bisa mengklaim tiket pengantaran.</span>
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+      <div>
+        <h2 class="font-bold text-lg">Integrasi Aplikasi Driver</h2>
+        <p class="text-xs text-slate-500">Deteksi otomatis aplikasi driver di HP Android (GoPartner, Grab Driver, ShopeeFood Driver) untuk mengklaim tiket pengantaran.</p>
+      </div>
+      <button type="button" id="rescan-driver-apps-btn" class="hidden inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition">
+        🔄 Pindai Ulang Aplikasi di HP
+      </button>
+    </div>
+    <div id="driver-detect-banner" class="mt-2.5 text-xs rounded-xl px-3.5 py-2.5 bg-slate-50 border border-slate-200 text-slate-600">
+      💡 Buka lewat <strong>Aplikasi Android PODPAY</strong> agar sistem otomatis mendeteksi GoPartner, Grab Driver &amp; ShopeeFood Driver di HP Anda.
     </div>
     <div class="flex flex-wrap items-center gap-2 mt-2">
       <span class="text-[11px] text-slate-500">Driver aktif:</span>
@@ -66,12 +74,13 @@
     </div>
     <div class="grid md:grid-cols-3 gap-3 mt-4">
       {% for i in integrations %}
-      <form method="post" action="/courier/integrations" class="border {% if i.is_active %}border-emerald-300 bg-emerald-50/60{% else %}border-slate-200 bg-slate-50{% endif %} rounded-2xl p-4">
+      <form method="post" action="/courier/integrations" data-driver-card="{{ i.platform }}" class="border {% if i.is_active %}border-emerald-300 bg-emerald-50/60{% else %}border-slate-200 bg-slate-50{% endif %} rounded-2xl p-4">
         <input type="hidden" name="platform" value="{{ i.platform }}" />
         <div class="flex items-center justify-between gap-2">
           <p class="font-extrabold {% if i.platform == 'SHOPEEFOOD' %}text-orange-600{% elif i.platform == 'GRABFOOD' %}text-emerald-700{% else %}text-emerald-600{% endif %}">{{ i.driver_app_name }}</p>
           <span class="text-[10px] font-bold px-2 py-0.5 rounded-full {% if i.is_active %}bg-emerald-600 text-white{% else %}bg-slate-200 text-slate-600{% endif %}">{{ 'AKTIF' if i.is_active else 'NONAKTIF' }}</span>
         </div>
+        <p data-driver-badge="{{ i.platform }}" class="hidden text-[11px] font-bold mt-2"></p>
         <label class="flex items-center gap-2 text-sm font-medium mt-3">
           <input type="checkbox" name="is_active" class="w-4 h-4 accent-emerald-600" {% if i.is_active %}checked{% endif %} />
           Aktifkan {{ i.driver_app_name }}
@@ -150,6 +159,89 @@
       pinEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }
+
+  function runAndroidDriverDetection(forceSync) {
+    if (!window.PODPAYAndroid || typeof window.PODPAYAndroid.getInstalledDeliveryApps !== 'function') {
+      return;
+    }
+    var banner = document.getElementById('driver-detect-banner');
+    var rescanBtn = document.getElementById('rescan-driver-apps-btn');
+    if (rescanBtn) rescanBtn.classList.remove('hidden');
+
+    var result = null;
+    try {
+      result = JSON.parse(window.PODPAYAndroid.getInstalledDeliveryApps('courier'));
+    } catch (e) {
+      return;
+    }
+    if (!result || !result.apps) return;
+
+    var detected = [];
+    var names = [];
+    Object.keys(result.apps).forEach(function (plat) {
+      var info = result.apps[plat] || {};
+      var card = document.querySelector('[data-driver-card="' + plat + '"]');
+      var badge = document.querySelector('[data-driver-badge="' + plat + '"]');
+      if (info.installed) {
+        detected.push(plat);
+        names.push(info.app_name || plat);
+        if (badge) {
+          badge.classList.remove('hidden');
+          badge.className = 'text-[11px] font-bold mt-2 text-emerald-700';
+          badge.textContent = '✓ Terpasang di HP ini (' + (info.app_name || plat) + ')';
+        }
+      } else {
+        if (badge) {
+          badge.classList.remove('hidden');
+          badge.className = 'text-[11px] font-bold mt-2 text-slate-400';
+          badge.textContent = '✗ Tidak terpasang di HP ini (' + (info.app_name || plat) + ')';
+        }
+        if (card) {
+          card.classList.add('opacity-60');
+          var cb = card.querySelector('input[type="checkbox"]');
+          var btn = card.querySelector('button[type="submit"]');
+          if (cb) { cb.checked = false; cb.disabled = true; }
+          if (btn) {
+            btn.disabled = true;
+            btn.textContent = 'Tidak Terpasang di HP';
+            btn.className = 'w-full mt-3 bg-slate-300 text-slate-600 text-sm font-bold rounded-xl py-2.5 cursor-not-allowed';
+          }
+        }
+      }
+    });
+
+    if (banner) {
+      if (names.length > 0) {
+        banner.className = 'mt-2.5 text-xs rounded-xl px-3.5 py-2.5 bg-emerald-50 border border-emerald-200 text-emerald-800';
+        banner.innerHTML = '<strong>📱 Auto-Deteksi HP Aktif:</strong> Terpasang <strong>' + names.join(', ') + '</strong>.';
+      } else {
+        banner.className = 'mt-2.5 text-xs rounded-xl px-3.5 py-2.5 bg-amber-50 border border-amber-200 text-amber-800';
+        banner.innerHTML = '<strong>📱 Auto-Deteksi HP Aktif:</strong> Belum ditemukan GoPartner, Grab Driver, atau ShopeeFood Driver di HP ini.';
+      }
+    }
+
+    var syncKey = 'podpay_driver_apps_synced_' + detected.sort().join(',');
+    if (forceSync || sessionStorage.getItem(syncKey) !== '1') {
+      fetch('/api/courier/integrations/sync-detected', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ detected_platforms: detected })
+      })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          sessionStorage.setItem(syncKey, '1');
+          if (data && data.changed) {
+            window.location.reload();
+          }
+        })
+        .catch(function () {});
+    }
+  }
+
+  var drvRescan = document.getElementById('rescan-driver-apps-btn');
+  if (drvRescan) drvRescan.addEventListener('click', function () { runAndroidDriverDetection(true); });
+  runAndroidDriverDetection(false);
 })();
 </script>
 {% endblock %}

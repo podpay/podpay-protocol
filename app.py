@@ -162,6 +162,10 @@ class IntegrationIn(BaseModel):
     merchant_id: int | None = None  # diabaikan; identitas dari sesi
 
 
+class SyncDetectedAppsIn(BaseModel):
+    detected_platforms: list[str] = []
+
+
 class CourierIntegrationIn(BaseModel):
     platform: str
     driver_code_or_plate: str = ""
@@ -1044,6 +1048,95 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             merchant_id=own_merchant["id"],
             watch_order_ids=watch_ids,
         )
+
+    @app.post("/api/merchant/integrations/sync-detected")
+    def merchant_sync_detected_apps_api(request: Request, payload: SyncDetectedAppsIn):
+        """Sinkronkan integrasi delivery berdasarkan aplikasi yang terdeteksi di HP Android."""
+        user = current_user(request)
+        if user is None:
+            return JSONResponse({"detail": "Autentikasi wajib."}, status_code=401)
+        if user["role"] != "merchant":
+            return JSONResponse({"detail": "Khusus role merchant."}, status_code=403)
+        own_merchant = pod_service.get_merchant_for_user(resolved_db, user["id"])
+        if own_merchant is None:
+            return JSONResponse({"detail": "Profil merchant tidak ditemukan."}, status_code=404)
+
+        default_labels = {
+            "GOFOOD": "Terdeteksi di HP (GoBiz)",
+            "GRABFOOD": "Terdeteksi di HP (GrabMerchant)",
+            "SHOPEEFOOD": "Terdeteksi di HP (Shopee Partner)",
+        }
+        detected_set = {str(p or "").strip().upper() for p in payload.detected_platforms}
+        existing = {
+            i["platform"]: i
+            for i in pod_service.list_integrations(resolved_db, own_merchant["id"])
+        }
+        changed = False
+        for plat in pod_service.INTEGRATION_PLATFORMS:
+            want_active = plat in detected_set
+            cur = existing.get(plat) or {}
+            cur_active = bool(cur.get("is_active"))
+            cur_outlet = str(cur.get("outlet_id_or_name") or "").strip()
+            outlet = cur_outlet or (default_labels[plat] if want_active else "")
+            if cur_active != want_active or (want_active and not cur_outlet):
+                pod_service.upsert_integration(
+                    resolved_db,
+                    merchant_id=own_merchant["id"],
+                    platform=plat,
+                    outlet_id_or_name=outlet,
+                    is_active=want_active,
+                )
+                changed = True
+
+        updated = pod_service.list_integrations(resolved_db, own_merchant["id"])
+        return {
+            "changed": changed,
+            "integrations": updated,
+            "active_platforms": [i["platform_name"] for i in updated if i["is_active"]],
+        }
+
+    @app.post("/api/courier/integrations/sync-detected")
+    def courier_sync_detected_apps_api(request: Request, payload: SyncDetectedAppsIn):
+        """Sinkronkan integrasi aplikasi driver berdasarkan aplikasi yang terdeteksi di HP Android."""
+        user = current_user(request)
+        if user is None:
+            return JSONResponse({"detail": "Autentikasi wajib."}, status_code=401)
+        if user["role"] != "courier":
+            return JSONResponse({"detail": "Khusus role courier."}, status_code=403)
+
+        default_labels = {
+            "GOFOOD": "Terdeteksi di HP (GoPartner)",
+            "GRABFOOD": "Terdeteksi di HP (Grab Driver)",
+            "SHOPEEFOOD": "Terdeteksi di HP (ShopeeFood Driver)",
+        }
+        detected_set = {str(p or "").strip().upper() for p in payload.detected_platforms}
+        existing = {
+            i["platform"]: i
+            for i in pod_service.list_courier_integrations(resolved_db, user["id"])
+        }
+        changed = False
+        for plat in pod_service.INTEGRATION_PLATFORMS:
+            want_active = plat in detected_set
+            cur = existing.get(plat) or {}
+            cur_active = bool(cur.get("is_active"))
+            cur_code = str(cur.get("driver_code_or_plate") or "").strip()
+            code = cur_code or (default_labels[plat] if want_active else "")
+            if cur_active != want_active or (want_active and not cur_code):
+                pod_service.upsert_courier_integration(
+                    resolved_db,
+                    user_id=user["id"],
+                    platform=plat,
+                    driver_code_or_plate=code,
+                    is_active=want_active,
+                )
+                changed = True
+
+        updated = pod_service.list_courier_integrations(resolved_db, user["id"])
+        return {
+            "changed": changed,
+            "integrations": updated,
+            "active_driver_platforms": [i["platform_name"] for i in updated if i["is_active"]],
+        }
 
     # ------------------------------------------------------------------
     # Ruang Kerja Kurir (/courier) — guard: courier

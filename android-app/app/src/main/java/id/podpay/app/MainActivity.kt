@@ -32,6 +32,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 
@@ -309,7 +310,66 @@ class MainActivity : AppCompatActivity() {
         CookieManager.getInstance().flush()
     }
 
+    private fun findInstalledPackage(candidates: List<String>): String? {
+        for (pkg in candidates) {
+            val found = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.getPackageInfo(pkg, 0)
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+            if (found) return pkg
+        }
+        return null
+    }
+
     inner class PodpayBridge {
+        @JavascriptInterface
+        fun getInstalledDeliveryApps(role: String?): String {
+            val isCourier = role?.trim()?.lowercase() == "courier"
+            val targets: Map<String, Pair<String, List<String>>> = if (isCourier) {
+                mapOf(
+                    "GOFOOD" to ("GoPartner (GoFood Driver)" to listOf("com.gojek.partner")),
+                    "GRABFOOD" to ("Grab Driver (GrabFood)" to listOf("com.grabtaxi.driver2")),
+                    "SHOPEEFOOD" to ("ShopeeFood Driver" to listOf("com.shopee.foody.driver.id")),
+                )
+            } else {
+                mapOf(
+                    "GOFOOD" to ("GoBiz (GoFood Merchant)" to listOf("com.gojek.resto")),
+                    "GRABFOOD" to ("GrabMerchant (GrabFood)" to listOf("com.grab.merchant")),
+                    "SHOPEEFOOD" to (
+                        "Shopee Partner (ShopeeFood)" to listOf(
+                            "com.shopeepay.merchant",
+                            "com.shopeepay.merchant.id",
+                            "com.shopee.foody.merchant.id",
+                        )
+                    ),
+                )
+            }
+
+            val appsJson = JSONObject()
+            for ((platform, meta) in targets) {
+                val (label, pkgs) = meta
+                val installedPkg = findInstalledPackage(pkgs)
+                val item = JSONObject().apply {
+                    put("installed", installedPkg != null)
+                    put("app_name", label)
+                    put("package", installedPkg ?: JSONObject.NULL)
+                }
+                appsJson.put(platform, item)
+            }
+            return JSONObject().apply {
+                put("detected", true)
+                put("role", if (isCourier) "courier" else "merchant")
+                put("apps", appsJson)
+            }.toString()
+        }
+
         @JavascriptInterface
         fun saveBase64Png(dataUrl: String, fileName: String) {
             try {
