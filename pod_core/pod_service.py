@@ -56,8 +56,19 @@ from .solana_client import simulated_signature
 # ---------------------------------------------------------------------------
 PLATFORMS = ("GoFood", "GrabFood", "ShopeeFood")
 PLATFORM_WALKIN = "PODPAY_WALKIN"
+PLATFORM_POD_DELIVERY = "PODPAY_DELIVERY"
 PLATFORM_ALIASES = {p.lower().replace(" ", ""): p for p in PLATFORMS}
 PLATFORM_ALIASES[PLATFORM_WALKIN.lower()] = PLATFORM_WALKIN
+PLATFORM_ALIASES[PLATFORM_POD_DELIVERY.lower()] = PLATFORM_POD_DELIVERY
+PLATFORM_ALIASES["podpaydelivery"] = PLATFORM_POD_DELIVERY
+
+# POD Ongkir Jarak (Opsi 1 — Keadilan Kurir Anti-Tuyul):
+# Ongkir nyata juga menghasilkan 1 POD per Rp1.000 (kena Halving & Hard Cap),
+# dibatasi maksimal Rp20.000 (~10 km) per order, dibagi 80% Kurir / 20% Konsumen.
+DELIVERY_FEE_POD_CAP_KM = 10.0
+DELIVERY_FEE_POD_CAP_IDR = 20_000
+DELIVERY_FEE_COURIER_PCT = 80
+DELIVERY_FEE_CUSTOMER_PCT = 20
 
 TX_DELIVERY = "DELIVERY_APP"
 TX_PICKUP = "APP_SELF_PICKUP"
@@ -483,11 +494,21 @@ def mint_total(amount_idr: int, block_number: int = 1, minted_so_far: int = 0) -
     return min(amount, remaining)
 
 
-def compute_split(amount_idr: int, tx_mode: str = TX_DELIVERY, block_number: int = 1, minted_so_far: int = 0) -> dict[str, int]:
-    """Pembagian Dynamic Mint Split. Selalu berjumlah = mint_total().
+def compute_split(
+    amount_idr: int,
+    tx_mode: str = TX_DELIVERY,
+    block_number: int = 1,
+    minted_so_far: int = 0,
+    delivery_fee_idr: int = 0,
+) -> dict[str, int]:
+    """Pembagian Dynamic Mint Split (+ POD Ongkir Jarak 80/20 untuk mode Kurir).
 
-    Peran dengan hasil 0 (pembulatan bawah, mis. protokol 5% dari total 10)
-    tetap muncul di dict dengan nilai 0 dan tidak dibuatkan baris claim.
+    * POD dari Harga Makanan (``amount_idr``): dibagi sesuai ``SPLIT_RATIOS``
+      (4-Way 50/30/15/5 untuk Kurir, atau 3-Way 65/25/10 untuk Walk-in/Pickup).
+    * POD dari Ongkir Jarak (``delivery_fee_idr > 0`` pada mode ``TX_DELIVERY``):
+      dibatasi maksimal ``DELIVERY_FEE_POD_CAP_IDR`` (Rp20.000 / ~10 km anti-tuyul),
+      tetap mengikuti Halving & Hard Cap 100 juta POD, lalu dibagi **80% Kurir**
+      dan **20% Konsumen** (sisa pembulatan ke Konsumen).
     """
     mode = normalize_tx_mode(tx_mode)
     total = mint_total(amount_idr, block_number, minted_so_far=minted_so_far)
@@ -499,6 +520,21 @@ def compute_split(amount_idr: int, tx_mode: str = TX_DELIVERY, block_number: int
         allocated += share
     if total > 0:
         split[ROLE_CUSTOMER] += total - allocated  # sisa rounding ke Konsumen
+
+    # Tambahan POD Ongkir Jarak (khusus pengiriman kurir)
+    fee_raw = max(0, int(delivery_fee_idr or 0))
+    if mode == TX_DELIVERY and fee_raw > 0:
+        capped_fee = min(fee_raw, DELIVERY_FEE_POD_CAP_IDR)
+        fee_pod = mint_total(
+            capped_fee,
+            block_number,
+            minted_so_far=max(0, int(minted_so_far)) + total,
+        )
+        if fee_pod > 0:
+            courier_bonus = (fee_pod * DELIVERY_FEE_COURIER_PCT) // 100
+            customer_bonus = fee_pod - courier_bonus
+            split[ROLE_COURIER] = split.get(ROLE_COURIER, 0) + courier_bonus
+            split[ROLE_CUSTOMER] = split.get(ROLE_CUSTOMER, 0) + customer_bonus
     return split
 
 
@@ -1146,6 +1182,34 @@ def authenticate_user(db_path: str | Path, *, handle: str, password: str) -> dic
         conn.close()
 
 
+def change_password(
+    db_path: str | Path,
+    *,
+    user_id: int,
+    current_password: str,
+    new_password: str,
+) -> dict:
+    """Ganti password/PIN login dari menu Profil (wajib cocok dengan password lama)."""
+    init_db(db_path)
+    new_pw = validate_password(new_password)
+    conn = connect(db_path)
+    try:
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+        if row is None:
+            raise UserNotFoundError("Akun tidak ditemukan.")
+        user = _user_dict(row)
+        if not verify_password(current_password, user.get("password_hash")):
+            raise ValidationError("Password/PIN lama salah.")
+        new_hash = hash_password(new_pw)
+        conn.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ?",
+            (new_hash, int(user_id)),
+        )
+        return get_user(db_path, int(user_id))
+    finally:
+        conn.close()
+
+
 def register_user(
     db_path: str | Path,
     *,
@@ -1155,6 +1219,10 @@ def register_user(
     shop_name: str | None = None,
     referral_code: str | None = None,
     password: str | None = None,
+    address: str | None = None,
+    lat: float | None = None,
+    lng: float | None = None,
+    whatsapp_number: str | None = None,
 ) -> dict:
     """Daftarkan akun baru: users + wallet unik (+ profil merchant bila Merchant).
 
@@ -1209,14 +1277,24 @@ def register_user(
             referred_by_user_id = int(ref_row["id"])
         wallet = _unique_wallet(conn)
         now = utcnow_iso()
+        addr_clean = str(address or "").strip()[:240]
+        wa_clean = str(whatsapp_number or "").strip()[:30]
+        if not wa_clean and handle.isdigit() and len(handle) >= 9:
+            wa_clean = handle
+        lat_val = float(lat) if lat is not None and str(lat).strip() != "" else None
+        lng_val = float(lng) if lng is not None and str(lng).strip() != "" else None
         cursor = conn.execute(
             """
             INSERT INTO users (name, handle, role, wallet_devnet, tx_count,
                                total_spend_idr, referred_by_user_id, password_hash,
-                               recovery_code_hash, created_at)
-            VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?, ?)
+                               recovery_code_hash, whatsapp_number, default_address,
+                               default_lat, default_lng, is_online, created_at)
+            VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, 0, ?)
             """,
-            (name, handle, role_c, wallet, referred_by_user_id, pw_hash, recovery_hash, now),
+            (
+                name, handle, role_c, wallet, referred_by_user_id, pw_hash, recovery_hash,
+                wa_clean or None, addr_clean or None, lat_val, lng_val, now,
+            ),
         )
         user_id = cursor.lastrowid
         merchant_profile = None
@@ -1226,8 +1304,10 @@ def register_user(
                 INSERT INTO merchants (nama_toko, saldo_staking_idr,
                                        subsidized_staking_idr, verified_deposit_staking_idr,
                                        kuota_harian_idr, kuota_terpakai_idr,
-                                       kuota_date, user_id, created_at)
-                VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
+                                       kuota_date, user_id, store_address,
+                                       store_lat, store_lng, whatsapp_number,
+                                       is_open, created_at)
+                VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 1, ?)
                 """,
                 (
                     shop,
@@ -1235,7 +1315,8 @@ def register_user(
                     DEFAULT_STAKING_IDR,  # subsidi Genesis UMKM Rp100.000
                     0,                    # belum ada deposit top-up terverifikasi
                     DEFAULT_MERCHANT["kuota_harian_idr"],
-                    today_utc(), user_id, now,
+                    today_utc(), user_id,
+                    addr_clean or None, lat_val, lng_val, wa_clean or None, now,
                 ),
             )
             mrow = conn.execute(
@@ -2389,6 +2470,7 @@ def create_pod(
     order_id: str | None = None,
     pickup_pin: str | None = None,
     amount_idr: int,
+    delivery_fee_idr: int = 0,
     order_note: str | None = None,
     solana_client=None,  # diabaikan di Tahap 1: Solana dicatat saat CONFIRMED
     now: datetime | None = None,
@@ -2416,7 +2498,12 @@ def create_pod(
         expires_at = _iso(now_dt + timedelta(seconds=WALKIN_TTL_SECONDS))
     else:
         platform_c = normalize_platform(platform)
-        if platform_c not in PLATFORMS:
+        if platform_c == PLATFORM_POD_DELIVERY:
+            if mode != TX_DELIVERY:
+                raise ValidationError(
+                    "Platform PODPAY_DELIVERY hanya untuk mode DELIVERY_APP."
+                )
+        elif platform_c not in PLATFORMS:
             raise ValidationError(
                 "Platform PODPAY_WALKIN hanya untuk mode DIRECT_WALKIN."
             )
@@ -2434,7 +2521,7 @@ def create_pod(
     try:
         _sweep_expired(conn, now_dt)
         merchant = _ensure_daily_quota(conn, int(merchant_id))
-        if mode != TX_WALKIN:
+        if mode != TX_WALKIN and platform_c != PLATFORM_POD_DELIVERY:
             _assert_platform_active(conn, int(merchant_id), platform_c)
         if amount > merchant["sisa_kuota_harian_idr"]:
             raise QuotaExceededError(
@@ -2457,7 +2544,7 @@ def create_pod(
         conn.execute("BEGIN IMMEDIATE")
         _sweep_expired(conn, now_dt)
         merchant = _ensure_daily_quota(conn, int(merchant_id))
-        if mode != TX_WALKIN:
+        if mode != TX_WALKIN and platform_c != PLATFORM_POD_DELIVERY:
             _assert_platform_active(conn, int(merchant_id), platform_c)
         if amount > merchant["sisa_kuota_harian_idr"]:
             conn.execute("ROLLBACK")
@@ -2515,7 +2602,11 @@ def create_pod(
             order_id=order_id_c, pickup_pin=pin_c, amount_idr=amount,
             merchant_id=int(merchant_id), created_at=created_at,
         )
-        split = compute_split(amount, mode, block_number, minted_so_far=minted_so_far)
+        split = compute_split(
+            amount, mode, block_number,
+            minted_so_far=minted_so_far,
+            delivery_fee_idr=int(delivery_fee_idr or 0),
+        )
         order_mint_total = sum(split.values())
 
         # Reservasi suplai atomik: alokasi total mint ke reserved_supply sehingga
@@ -2746,7 +2837,11 @@ def confirm_claim(
                 f"Akun @{user['handle']} ber-role {user['role']}, "
                 f"sedangkan klaim ini untuk role {claim['role']}."
             )
-        if user["role"] == ROLE_COURIER and order_row["tx_mode"] == TX_DELIVERY:
+        if (
+            user["role"] == ROLE_COURIER
+            and order_row["tx_mode"] == TX_DELIVERY
+            and order_row["platform"] != PLATFORM_POD_DELIVERY
+        ):
             _assert_courier_integration_active(conn, int(user_id), order_row["platform"])
 
         if pin != claim["pickup_pin"]:
@@ -2833,6 +2928,22 @@ def confirm_claim(
             conn.execute("COMMIT")
             claim_after = get_claim(db_path, claim_code)
             user_after = get_user(db_path, int(user_id))
+            # Jika order sudah CONFIRMED_MINTED (mis. kurir klaim setelah pembeli), cetak porsi SPL $POD kurir di Devnet!
+            if (
+                claim["role"] == ROLE_COURIER
+                and order_row["handshake_status"] == STATUS_CONFIRMED
+                and solana_client is not None
+                and hasattr(solana_client, "mint_to_wallet")
+                and user_after.get("wallet_devnet")
+            ):
+                try:
+                    solana_client.mint_to_wallet(
+                        user_after["wallet_devnet"],
+                        int(claim_after.get("token_amount") or 0),
+                        memo_text=f"PODPAY|COURIER|{order_row['order_id']}|block:{order_row['block_number']}",
+                    )
+                except Exception:
+                    pass
             return {
                 "claim": claim_after,
                 "user": user_after,
@@ -2852,18 +2963,50 @@ def confirm_claim(
         conn.close()
 
     # -------- PHASE 2: Solana DI LUAR lock DB (status CONFIRMATION_RESERVED) --------
+    # Siapkan daftar penerima SPL Token $POD Devnet (Konsumen + Toko + Kurir jika sudah diklaim + Kas Protokol)
+    spl_recipients: list[dict] = []
+    try:
+        rconn = connect(db_path)
+        try:
+            for cl in _claims_for_order(rconn, order_row["id"]):
+                amt = int(cl.get("token_amount") or 0)
+                if amt <= 0:
+                    continue
+                if cl["id"] == claim["id"]:
+                    w = user.get("wallet_devnet")
+                elif cl["role"] == ROLE_PROTOCOL:
+                    w = getattr(solana_client, "wallet_address", None)
+                else:
+                    w = cl.get("user_wallet")
+                if w:
+                    spl_recipients.append({"wallet": w, "token_amount": amt})
+        finally:
+            rconn.close()
+    except Exception:
+        spl_recipients = []
+
     sol_record = None
     if solana_client is not None:
         try:
+            import inspect as _inspect
             recorder = getattr(solana_client, "record_pod_on_devnet", None) or getattr(solana_client, "record_pod_memo", None)
-            sol_record = recorder(
-                pod_hash=order_row["pod_hash"],
-                platform=order_row["platform"],
-                order_id=order_row["order_id"],
-                amount_idr=order_row["amount_idr"],
-                tx_mode=order_row["tx_mode"],
-                block_number=order_row["block_number"],
-            )
+            rec_kwargs = {
+                "pod_hash": order_row["pod_hash"],
+                "platform": order_row["platform"],
+                "order_id": order_row["order_id"],
+                "amount_idr": order_row["amount_idr"],
+                "tx_mode": order_row["tx_mode"],
+                "block_number": order_row["block_number"],
+            }
+            try:
+                sig = _inspect.signature(recorder)
+                if "recipients" in sig.parameters or any(
+                    p.kind == _inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                ):
+                    rec_kwargs["recipients"] = spl_recipients
+            except Exception:
+                pass
+            sol_record = recorder(**rec_kwargs)
         except Exception:
             sol_record = {"tx_sig": simulated_signature(order_row["pod_hash"]), "mode": "simulated"}
     else:

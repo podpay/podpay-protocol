@@ -62,7 +62,7 @@ _POD_ORDERS_COLUMNS = """
     merchant_id    INTEGER NOT NULL REFERENCES merchants(id),
     tx_mode        TEXT    NOT NULL DEFAULT 'DELIVERY_APP'
                            CHECK (tx_mode IN ('DELIVERY_APP', 'APP_SELF_PICKUP', 'DIRECT_WALKIN')),
-    platform       TEXT    NOT NULL CHECK (platform IN ('GoFood', 'GrabFood', 'ShopeeFood', 'PODPAY_WALKIN')),
+    platform       TEXT    NOT NULL CHECK (platform IN ('GoFood', 'GrabFood', 'ShopeeFood', 'PODPAY_WALKIN', 'PODPAY_DELIVERY')),
     order_id       TEXT    NOT NULL,
     pickup_pin     TEXT    NOT NULL,
     amount_idr     INTEGER NOT NULL CHECK (amount_idr > 0),
@@ -246,6 +246,67 @@ INDEX_DDL = """
 CREATE INDEX IF NOT EXISTS idx_pod_orders_merchant_created
     ON pod_orders (merchant_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_claims_pod_order ON claims (pod_order_id);
+"""
+
+DELIVERY_V2_TABLES_DDL = """
+CREATE TABLE IF NOT EXISTS menu_items (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    merchant_id     INTEGER NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+    name            TEXT    NOT NULL,
+    price_idr       INTEGER NOT NULL CHECK (price_idr > 0),
+    description     TEXT    NOT NULL DEFAULT '',
+    is_available    INTEGER NOT NULL DEFAULT 1 CHECK (is_available IN (0, 1)),
+    created_at      TEXT    NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS delivery_orders (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_code        TEXT    NOT NULL UNIQUE,
+    merchant_id       INTEGER NOT NULL REFERENCES merchants(id),
+    customer_user_id  INTEGER NOT NULL REFERENCES users(id),
+    courier_user_id   INTEGER REFERENCES users(id),
+    fulfillment_type  TEXT    NOT NULL DEFAULT 'DELIVERY'
+                              CHECK (fulfillment_type IN ('DELIVERY', 'PICKUP')),
+    payment_method    TEXT    NOT NULL DEFAULT 'COD'
+                              CHECK (payment_method IN ('COD', 'QRIS_DIRECT')),
+    subtotal_idr      INTEGER NOT NULL CHECK (subtotal_idr > 0),
+    distance_km       REAL,
+    delivery_fee_idr  INTEGER NOT NULL DEFAULT 0 CHECK (delivery_fee_idr >= 0),
+    total_idr         INTEGER NOT NULL CHECK (total_idr > 0),
+    delivery_address  TEXT    NOT NULL DEFAULT '',
+    delivery_lat      REAL,
+    delivery_lng      REAL,
+    delivery_notes    TEXT    NOT NULL DEFAULT '',
+    customer_whatsapp TEXT    NOT NULL DEFAULT '',
+    status            TEXT    NOT NULL DEFAULT 'PENDING_MERCHANT'
+                              CHECK (status IN (
+                                'PENDING_MERCHANT', 'PREPARING', 'READY_FOR_PICKUP',
+                                'ON_DELIVERY', 'COMPLETED', 'CANCELLED'
+                              )),
+    pickup_pin        TEXT    NOT NULL,
+    delivery_pin      TEXT    NOT NULL,
+    pod_order_id      INTEGER REFERENCES pod_orders(id),
+    cancelled_reason  TEXT    NOT NULL DEFAULT '',
+    created_at        TEXT    NOT NULL,
+    accepted_at       TEXT,
+    picked_up_at      TEXT,
+    completed_at      TEXT
+);
+
+CREATE TABLE IF NOT EXISTS delivery_order_items (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    delivery_order_id INTEGER NOT NULL REFERENCES delivery_orders(id) ON DELETE CASCADE,
+    menu_item_id      INTEGER REFERENCES menu_items(id) ON DELETE SET NULL,
+    item_name         TEXT    NOT NULL,
+    unit_price_idr    INTEGER NOT NULL CHECK (unit_price_idr > 0),
+    qty               INTEGER NOT NULL CHECK (qty > 0),
+    line_total_idr    INTEGER NOT NULL CHECK (line_total_idr > 0)
+);
+
+CREATE INDEX IF NOT EXISTS idx_menu_items_merchant ON menu_items (merchant_id, is_available);
+CREATE INDEX IF NOT EXISTS idx_delivery_orders_merchant ON delivery_orders (merchant_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_delivery_orders_customer ON delivery_orders (customer_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_delivery_orders_courier ON delivery_orders (courier_user_id, status, created_at DESC);
 """
 
 # Indeks ini hanya dibuat setelah migrasi (kolom user_id belum tentu ada
@@ -520,7 +581,7 @@ def _ensure_handshake_status_check_constraint(conn: sqlite3.Connection) -> None:
     if not row:
         return
     sql = row[0] or ""
-    if "CONFIRMATION_RESERVED" in sql:
+    if "CONFIRMATION_RESERVED" in sql and "PODPAY_DELIVERY" in sql:
         return  # sudah baru
     # Rebuild pod_orders dengan skema baru (UPDATE CHECK constraint)
     cols = [r[1] for r in conn.execute("PRAGMA table_info(pod_orders)").fetchall()]
@@ -708,6 +769,34 @@ def _ensure_merchant_verification_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE merchants ADD COLUMN verified_at TEXT")
 
 
+def _ensure_delivery_v2_columns(conn: sqlite3.Connection) -> None:
+    """Tambahkan kolom lokasi peta, WA, status buka/tutup, & kurir online untuk POD-Delivery V2.0 (idempoten)."""
+    mcols = _column_names(conn, "merchants")
+    for col, ddl in (
+        ("is_open", "INTEGER NOT NULL DEFAULT 1"),
+        ("whatsapp_number", "TEXT"),
+        ("store_lat", "REAL"),
+        ("store_lng", "REAL"),
+        ("payment_info", "TEXT"),
+    ):
+        if col not in mcols:
+            conn.execute(f"ALTER TABLE merchants ADD COLUMN {col} {ddl}")
+
+    ucols = _column_names(conn, "users")
+    for col, ddl in (
+        ("whatsapp_number", "TEXT"),
+        ("default_address", "TEXT"),
+        ("default_lat", "REAL"),
+        ("default_lng", "REAL"),
+        ("is_online", "INTEGER NOT NULL DEFAULT 0"),
+        ("payout_provider", "TEXT"),
+        ("payout_account", "TEXT"),
+        ("payout_holder", "TEXT"),
+    ):
+        if col not in ucols:
+            conn.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
+
+
 def _should_seed_demo(db_path: Path) -> bool:
     """Apakah init_db boleh men-seed merchant & akun demo bawaan.
 
@@ -741,6 +830,8 @@ def init_db(db_path: str | Path | None = None) -> Path:
         _ensure_order_chain_sync_status_column(conn)
         _ensure_merchant_staking_split_columns(conn)
         _ensure_merchant_verification_columns(conn)
+        _ensure_delivery_v2_columns(conn)
+        conn.executescript(DELIVERY_V2_TABLES_DDL)
         if "user_id" in _column_names(conn, "claims"):
             conn.execute(USER_INDEX_DDL)
         _ensure_walkin_pin_unique_index(conn)

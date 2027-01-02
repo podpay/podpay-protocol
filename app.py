@@ -41,7 +41,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from pod_core import pod_service
+from pod_core import delivery_service, pod_service
 from pod_core.database import default_db_path, init_db
 from pod_core.pod_service import (
     AlreadyClaimedError,
@@ -195,6 +195,31 @@ class RegisterIn(BaseModel):
     shop_name: str | None = None
     referral_code: str | None = None
     password: str
+    address: str | None = None
+    lat: float | None = None
+    lng: float | None = None
+    whatsapp_number: str | None = None
+
+
+class DeliveryOrderItemIn(BaseModel):
+    menu_item_id: int
+    qty: int
+
+
+class DeliveryOrderIn(BaseModel):
+    merchant_id: int
+    items: list[DeliveryOrderItemIn]
+    fulfillment_type: str = "DELIVERY"
+    payment_method: str = "COD"
+    delivery_address: str = ""
+    delivery_lat: float | None = None
+    delivery_lng: float | None = None
+    delivery_notes: str = ""
+    customer_whatsapp: str = ""
+
+
+class CourierOnlineIn(BaseModel):
+    is_online: bool
 
 
 class LoginIn(BaseModel):
@@ -503,6 +528,30 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             "referral_code": f"@{handle}",
         }
 
+    _FLASH_MESSAGES = {
+        "pengaturan_tersimpan": "Lokasi & pengaturan warung berhasil disimpan.",
+        "menu_ditambahkan": "Menu baru berhasil ditambahkan ke etalase warung.",
+        "lokasi_tersimpan": "Alamat & titik lokasi rumah berhasil disimpan.",
+        "profil_tersimpan": "Profil & rekening tujuan berhasil diperbarui.",
+        "pin_diubah": "Password / PIN login baru sudah aktif.",
+        "kode_pemulihan_baru": "Kode Pemulihan baru berhasil dibuat — segera simpan di tempat aman!",
+        "order_dibatalkan": "Pesanan berhasil dibatalkan.",
+        "order_dilepas": "Order berhasil dilepas kembali ke Bursa agar bisa diambil kurir lain.",
+        "pickup_sukses": "QR Handshake 1 sukses! Makanan sudah diambil, lanjut antar ke pembeli.",
+    }
+
+    def _msg_text(request: Request, explicit_success=None):
+        if explicit_success:
+            return explicit_success
+        code = (request.query_params.get("msg") or "").strip()
+        return _FLASH_MESSAGES.get(code)
+
+    def _err_text(request: Request, explicit_error=None):
+        if explicit_error:
+            return explicit_error
+        err_q = (request.query_params.get("err") or "").strip()
+        return err_q or None
+
     def merchant_context(request: Request, merchant: dict, *, result=None, error=None, form=None, success=None):
         if result:
             result = dict(result)
@@ -524,6 +573,12 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             "merchant_balance": (
                 pod_service.user_token_summary(resolved_db, user["id"]) if user else None
             ),
+            "rupiah_wallet": (
+                delivery_service.get_rupiah_wallet_summary(
+                    resolved_db, user_id=user["id"], role="merchant", merchant_id=merchant["id"]
+                ) if user else None
+            ),
+            "payout_providers": delivery_service.PAYOUT_PROVIDERS,
             "staking_tiers": pod_service.STAKING_TIERS,
             "partner_levels": pod_service.PARTNER_LEVELS,
             "earned_pod_bonus_per_pod": pod_service.EARNED_POD_QUOTA_BONUS_IDR,
@@ -536,9 +591,11 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             "pending_orders": pod_service.list_pending_orders(resolved_db, merchant["id"]),
             "today_orders": pod_service.list_today_orders(resolved_db, merchant["id"]),
             "recent_orders": pod_service.list_recent_orders(resolved_db, merchant["id"], limit=15),
+            "menu_items": delivery_service.list_menu_items(resolved_db, merchant["id"]),
+            "delivery_orders": delivery_service.list_merchant_delivery_orders(resolved_db, merchant["id"]),
             "result": result,
-            "error": error,
-            "success": success,
+            "error": _err_text(request, error),
+            "success": _msg_text(request, success),
             "form": form_data,
             **referral_context(user),
         }
@@ -552,12 +609,21 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             "request": request,
             "current_user": user,
             "summary": pod_service.user_token_summary(resolved_db, user["id"]),
+            "rupiah_wallet": (
+                delivery_service.get_rupiah_wallet_summary(
+                    resolved_db, user_id=user["id"], role="courier"
+                ) if user else None
+            ),
+            "payout_providers": delivery_service.PAYOUT_PROVIDERS,
             "progress": pod_service.milestone_progress(user),
             "history": pod_service.list_user_claims(resolved_db, user["id"], role="courier"),
             "integrations": integrations,
             "active_driver_platforms": [i["platform_name"] for i in integrations if i["is_active"]],
-            "error": error,
-            "success": success,
+            "bursa_orders": delivery_service.list_available_bursa_orders(resolved_db),
+            "active_deliveries": delivery_service.list_courier_active_orders(resolved_db, user["id"]) if user else [],
+            "courier_earnings": delivery_service.courier_delivery_earnings(resolved_db, user["id"]) if user else {"completed_count": 0, "total_fee_idr": 0},
+            "error": _err_text(request, error),
+            "success": _msg_text(request, success),
             "claim_code": claim_code,
             **referral_context(user),
         }
@@ -568,11 +634,23 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             "request": request,
             "current_user": user,
             "summary": pod_service.user_token_summary(resolved_db, user["id"]),
+            "rupiah_wallet": (
+                delivery_service.get_rupiah_wallet_summary(
+                    resolved_db, user_id=user["id"], role="customer"
+                ) if user else None
+            ),
+            "payout_providers": delivery_service.PAYOUT_PROVIDERS,
             "progress": pod_service.milestone_progress(user),
             "history": pod_service.list_user_claims(resolved_db, user["id"], role="customer"),
             "vouchers": pod_service.VOUCHER_CATALOG,
-            "error": error,
-            "success": success,
+            "open_stores": delivery_service.list_open_stores_with_menus(
+                resolved_db,
+                cust_lat=user.get("default_lat") if user else None,
+                cust_lng=user.get("default_lng") if user else None,
+            ),
+            "delivery_orders": delivery_service.list_customer_delivery_orders(resolved_db, user["id"]) if user else [],
+            "error": _err_text(request, error),
+            "success": _msg_text(request, success),
             "confirmed_pod": confirmed_pod,
             "claim_code": claim_code,
             **referral_context(user),
@@ -625,9 +703,27 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
         shop_name: str = Form(""),
         referral_code: str = Form(""),
         password: str = Form(...),
+        address: str = Form(""),
+        lat: str = Form(""),
+        lng: str = Form(""),
+        whatsapp_number: str = Form(""),
     ):
-        form_values = {"full_name": full_name, "username_or_phone": username_or_phone,
-                       "role": role, "shop_name": shop_name, "referral_code": referral_code}
+        form_values = {
+            "full_name": full_name,
+            "username_or_phone": username_or_phone,
+            "role": role,
+            "shop_name": shop_name,
+            "referral_code": referral_code,
+            "address": address,
+            "lat": lat,
+            "lng": lng,
+            "whatsapp_number": whatsapp_number,
+        }
+        try:
+            lat_f = float(lat) if str(lat).strip() else None
+            lng_f = float(lng) if str(lng).strip() else None
+        except ValueError:
+            lat_f, lng_f = None, None
         try:
             outcome = pod_service.register_user(
                 resolved_db, full_name=full_name,
@@ -635,6 +731,10 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
                 shop_name=shop_name or None,
                 referral_code=referral_code or None,
                 password=password,
+                address=address or None,
+                lat=lat_f,
+                lng=lng_f,
+                whatsapp_number=whatsapp_number or None,
             )
         except (ValidationError, UsernameTakenError) as exc:
             return home_error(request, exc, form=form_values)
@@ -1374,6 +1474,8 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
         return templates.TemplateResponse(
             request, "explorer.html",
             {"request": request, "blocks": blocks, "stats": stats, "chain": chain,
+             "solana_wallet": client.wallet_address,
+             "solana_token": client.token_mint_info,
              "current_user": current_user(request)},
         )
 
@@ -1388,6 +1490,7 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
             "solana_wallet": client.wallet_address,
             "solana_mode": client.mode,
             "solana_rpc": client.rpc_url,
+            "solana_token_mint": (client.token_mint_info or {}).get("mint_address"),
             "chain": pod_service.verify_chain(resolved_db),
         }
 
@@ -1600,6 +1703,441 @@ def create_app(db_path=None, solana_client=None, session_secret=None) -> FastAPI
     def explorer_api(limit: int = 100):
         return {"blocks": pod_service.list_explorer_blocks(resolved_db, limit=limit),
                 "chain": pod_service.verify_chain(resolved_db)}
+
+    # ------------------------------------------------------------------
+    # Halaman Publik: Buku Saku / Paper Ekonomi & Bagi Hasil Adil (/paper)
+    # ------------------------------------------------------------------
+    @app.get("/paper")
+    def podpay_paper_page(request: Request):
+        stats, _blocks = chain_stats()
+        return templates.TemplateResponse(
+            request,
+            "paper.html",
+            {
+                "request": request,
+                "current_user": current_user(request),
+                "stats": stats,
+                "chain": pod_service.verify_chain(resolved_db),
+                "halving": pod_service.halving_status(stats["total"]),
+                "pod_reference_idr": pod_service.POD_REFERENCE_IDR,
+                "solana_wallet": client.wallet_address,
+                "solana_token": client.token_mint_info,
+            },
+        )
+
+    # ------------------------------------------------------------------
+    # POD-Delivery V2.0 — Merchant Store, Menu, Customer Checkout & Bursa Kurir
+    # ------------------------------------------------------------------
+    @app.post("/merchant/store-settings")
+    def merchant_store_settings_form(
+        request: Request,
+        is_open: str | None = Form(None),
+        store_address: str = Form(""),
+        store_lat: str = Form(""),
+        store_lng: str = Form(""),
+        whatsapp_number: str = Form(""),
+        payment_info: str = Form(""),
+    ):
+        user, redir = guard_role(request, "merchant")
+        if redir:
+            return redir
+        merchant = pod_service.get_merchant_for_user(resolved_db, user["id"])
+        try:
+            lat_f = float(store_lat) if str(store_lat).strip() else None
+            lng_f = float(store_lng) if str(store_lng).strip() else None
+        except ValueError:
+            lat_f, lng_f = None, None
+        delivery_service.update_store_settings(
+            resolved_db,
+            merchant_id=merchant["id"],
+            is_open=(is_open is not None),
+            store_address=store_address,
+            store_lat=lat_f,
+            store_lng=lng_f,
+            whatsapp_number=whatsapp_number,
+            payment_info=payment_info,
+        )
+        return RedirectResponse("/merchant?tab=menu&msg=pengaturan_tersimpan", status_code=303)
+
+    @app.post("/api/merchant/toggle-open")
+    def merchant_toggle_open_api(request: Request):
+        user = current_user(request)
+        if not user or user["role"] != "merchant":
+            return JSONResponse({"detail": "Akses ditolak."}, status_code=403)
+        merchant = pod_service.get_merchant_for_user(resolved_db, user["id"])
+        cur_open = bool(merchant.get("is_open") if merchant.get("is_open") is not None else 1)
+        updated = delivery_service.update_store_settings(
+            resolved_db, merchant_id=merchant["id"], is_open=(not cur_open)
+        )
+        return {"is_open": bool(updated.get("is_open"))}
+
+    @app.post("/merchant/menu/add")
+    def merchant_menu_add_form(
+        request: Request,
+        name: str = Form(...),
+        price_idr: int = Form(...),
+        description: str = Form(""),
+    ):
+        user, redir = guard_role(request, "merchant")
+        if redir:
+            return redir
+        merchant = pod_service.get_merchant_for_user(resolved_db, user["id"])
+        try:
+            delivery_service.create_menu_item(
+                resolved_db, merchant_id=merchant["id"], name=name, price_idr=price_idr, description=description
+            )
+            return RedirectResponse("/merchant?tab=menu&msg=menu_ditambahkan", status_code=303)
+        except ValidationError as exc:
+            return templates.TemplateResponse(
+                request, "merchant.html",
+                merchant_context(request, merchant, error=str(exc)),
+                status_code=400,
+            )
+
+    @app.post("/merchant/menu/{item_id}/toggle")
+    def merchant_menu_toggle_form(request: Request, item_id: int, is_available: str = Form("0")):
+        user, redir = guard_role(request, "merchant")
+        if redir:
+            return redir
+        merchant = pod_service.get_merchant_for_user(resolved_db, user["id"])
+        delivery_service.toggle_menu_item(
+            resolved_db, merchant_id=merchant["id"], item_id=item_id, is_available=(str(is_available) in ("1", "true", "on"))
+        )
+        return RedirectResponse("/merchant?tab=menu", status_code=303)
+
+    @app.post("/merchant/menu/{item_id}/delete")
+    def merchant_menu_delete_form(request: Request, item_id: int):
+        user, redir = guard_role(request, "merchant")
+        if redir:
+            return redir
+        merchant = pod_service.get_merchant_for_user(resolved_db, user["id"])
+        delivery_service.delete_menu_item(resolved_db, merchant_id=merchant["id"], item_id=item_id)
+        return RedirectResponse("/merchant?tab=menu", status_code=303)
+
+    @app.post("/merchant/delivery-orders/{order_id}/{action}")
+    def merchant_delivery_order_action(request: Request, order_id: int, action: str, reason: str = Form("")):
+        user, redir = guard_role(request, "merchant")
+        if redir:
+            return redir
+        merchant = pod_service.get_merchant_for_user(resolved_db, user["id"])
+        try:
+            delivery_service.merchant_update_order_status(
+                resolved_db, merchant_id=merchant["id"], order_id=order_id, action=action, reason=reason
+            )
+            return RedirectResponse("/merchant?tab=order", status_code=303)
+        except ValidationError as exc:
+            return templates.TemplateResponse(
+                request, "merchant.html",
+                merchant_context(request, merchant, error=str(exc)),
+                status_code=400,
+            )
+
+    @app.get("/api/merchant/delivery-orders")
+    def merchant_delivery_orders_api(request: Request):
+        user = current_user(request)
+        if not user or user["role"] != "merchant":
+            return JSONResponse({"detail": "Akses ditolak."}, status_code=403)
+        merchant = pod_service.get_merchant_for_user(resolved_db, user["id"])
+        return {"orders": delivery_service.list_merchant_delivery_orders(resolved_db, merchant["id"])}
+
+    @app.post("/customer/location")
+    def customer_location_form(
+        request: Request,
+        default_address: str = Form(""),
+        default_lat: str = Form(""),
+        default_lng: str = Form(""),
+        whatsapp_number: str = Form(""),
+    ):
+        user, redir = guard_role(request, "customer")
+        if redir:
+            return redir
+        try:
+            lat_f = float(default_lat) if str(default_lat).strip() else None
+            lng_f = float(default_lng) if str(default_lng).strip() else None
+        except ValueError:
+            lat_f, lng_f = None, None
+        delivery_service.update_user_location(
+            resolved_db,
+            user_id=user["id"],
+            default_address=default_address,
+            default_lat=lat_f,
+            default_lng=lng_f,
+            whatsapp_number=whatsapp_number,
+        )
+        return RedirectResponse("/customer?tab=pesan&msg=lokasi_tersimpan", status_code=303)
+
+    @app.post("/api/delivery/orders")
+    def create_delivery_order_api(request: Request, payload: DeliveryOrderIn):
+        user = current_user(request)
+        if not user or user["role"] != "customer":
+            return JSONResponse({"detail": "Silakan login sebagai Konsumen terlebih dahulu."}, status_code=403)
+        try:
+            order = delivery_service.create_delivery_order(
+                resolved_db,
+                customer_user_id=user["id"],
+                merchant_id=payload.merchant_id,
+                items=[{"menu_item_id": i.menu_item_id, "qty": i.qty} for i in payload.items],
+                fulfillment_type=payload.fulfillment_type,
+                payment_method=payload.payment_method,
+                delivery_address=payload.delivery_address,
+                delivery_lat=payload.delivery_lat,
+                delivery_lng=payload.delivery_lng,
+                delivery_notes=payload.delivery_notes,
+                customer_whatsapp=payload.customer_whatsapp,
+            )
+            return {"ok": True, "order": order}
+        except ValidationError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=400)
+
+    @app.post("/customer/delivery-orders/{order_id}/confirm")
+    def customer_delivery_confirm_form(request: Request, order_id: int, delivery_pin: str = Form("")):
+        user, redir = guard_role(request, "customer")
+        if redir:
+            return redir
+        try:
+            res = delivery_service.customer_confirm_received(
+                resolved_db,
+                customer_user_id=user["id"],
+                order_id=order_id,
+                delivery_pin=delivery_pin,
+                solana_client=client,
+            )
+            minted = int(res.get("minted_customer_pod") or 0)
+            return templates.TemplateResponse(
+                request, "customer.html",
+                customer_context(
+                    request,
+                    success=f"Pesanan {res['order_code']} selesai! Terima kasih.",
+                    confirmed_pod=minted if minted > 0 else None,
+                ),
+            )
+        except ValidationError as exc:
+            return templates.TemplateResponse(
+                request, "customer.html",
+                customer_context(request, error=str(exc)),
+                status_code=400,
+            )
+
+    @app.get("/api/customer/delivery-orders")
+    def customer_delivery_orders_api(request: Request):
+        user = current_user(request)
+        if not user or user["role"] != "customer":
+            return JSONResponse({"detail": "Akses ditolak."}, status_code=403)
+        return {"orders": delivery_service.list_customer_delivery_orders(resolved_db, user["id"])}
+
+    @app.post("/api/courier/online")
+    def courier_online_api(request: Request, payload: CourierOnlineIn):
+        user = current_user(request)
+        if not user or user["role"] != "courier":
+            return JSONResponse({"detail": "Akses ditolak."}, status_code=403)
+        st = delivery_service.set_courier_online(resolved_db, user["id"], payload.is_online)
+        return {"is_online": st}
+
+    @app.get("/api/courier/bursa")
+    def courier_bursa_api(request: Request):
+        user = current_user(request)
+        if not user or user["role"] != "courier":
+            return JSONResponse({"detail": "Akses ditolak."}, status_code=403)
+        return {
+            "bursa_orders": delivery_service.list_available_bursa_orders(resolved_db),
+            "active_deliveries": delivery_service.list_courier_active_orders(resolved_db, user["id"]),
+            "earnings": delivery_service.courier_delivery_earnings(resolved_db, user["id"]),
+        }
+
+    @app.post("/courier/bursa/{order_id}/claim")
+    def courier_claim_bursa_form(request: Request, order_id: int):
+        user, redir = guard_role(request, "courier")
+        if redir:
+            return redir
+        try:
+            delivery_service.courier_claim_delivery_order(resolved_db, courier_user_id=user["id"], order_id=order_id)
+            return RedirectResponse("/courier?tab=antaran", status_code=303)
+        except ValidationError as exc:
+            return templates.TemplateResponse(
+                request, "courier.html",
+                courier_context(request, error=str(exc)),
+                status_code=400,
+            )
+
+    @app.post("/courier/delivery-orders/{order_id}/pickup")
+    def courier_pickup_form(request: Request, order_id: int, pickup_pin: str = Form("")):
+        user, redir = guard_role(request, "courier")
+        if redir:
+            return redir
+        try:
+            delivery_service.courier_confirm_pickup(
+                resolved_db, courier_user_id=user["id"], order_id=order_id, pickup_pin=pickup_pin
+            )
+            return RedirectResponse("/courier?tab=antaran", status_code=303)
+        except ValidationError as exc:
+            return templates.TemplateResponse(
+                request, "courier.html",
+                courier_context(request, error=str(exc)),
+                status_code=400,
+            )
+
+    @app.get("/delivery-scan/{step}/{order_id}")
+    def delivery_qr_scan_route(request: Request, step: str, order_id: int, pin: str = ""):
+        """Endpoint QR Scan 1-Klik untuk POD-Delivery V2.0 (Handshake 1 Pickup & Handshake 2 Terima)."""
+        st = str(step or "").strip().lower()
+        if st == "pickup":
+            user, redir = guard_role(request, "courier")
+            if redir:
+                return redir
+            try:
+                delivery_service.courier_confirm_pickup(
+                    resolved_db, courier_user_id=user["id"], order_id=order_id, pickup_pin=pin
+                )
+                return RedirectResponse("/courier?tab=antaran&msg=pickup_sukses", status_code=303)
+            except ValidationError as exc:
+                return templates.TemplateResponse(
+                    request, "courier.html",
+                    courier_context(request, error=str(exc)),
+                    status_code=400,
+                )
+        if st == "confirm":
+            user, redir = guard_role(request, "customer")
+            if redir:
+                return redir
+            try:
+                res = delivery_service.customer_confirm_received(
+                    resolved_db,
+                    customer_user_id=user["id"],
+                    order_id=order_id,
+                    delivery_pin=pin,
+                    solana_client=client,
+                )
+                minted = int(res.get("minted_customer_pod") or 0)
+                return templates.TemplateResponse(
+                    request, "customer.html",
+                    customer_context(
+                        request,
+                        success=f"QR Handshake 2 sukses! Pesanan {res['order_code']} selesai & $POD tercatat di Solana Devnet.",
+                        confirmed_pod=minted if minted > 0 else None,
+                    ),
+                )
+            except ValidationError as exc:
+                return templates.TemplateResponse(
+                    request, "customer.html",
+                    customer_context(request, error=str(exc)),
+                    status_code=400,
+                )
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/customer/delivery-orders/{order_id}/cancel")
+    def customer_delivery_cancel_form(request: Request, order_id: int, reason: str = Form("")):
+        user, redir = guard_role(request, "customer")
+        if redir:
+            return redir
+        try:
+            delivery_service.customer_cancel_delivery_order(
+                resolved_db, customer_user_id=user["id"], order_id=order_id, reason=reason
+            )
+            return RedirectResponse("/customer?tab=pesanan&msg=order_dibatalkan", status_code=303)
+        except ValidationError as exc:
+            return templates.TemplateResponse(
+                request, "customer.html",
+                customer_context(request, error=str(exc)),
+                status_code=400,
+            )
+
+    @app.post("/courier/delivery-orders/{order_id}/cancel")
+    def courier_delivery_cancel_form(request: Request, order_id: int):
+        user, redir = guard_role(request, "courier")
+        if redir:
+            return redir
+        try:
+            delivery_service.courier_cancel_delivery_order(
+                resolved_db, courier_user_id=user["id"], order_id=order_id
+            )
+            return RedirectResponse("/courier?tab=bursa&msg=order_dilepas", status_code=303)
+        except ValidationError as exc:
+            return templates.TemplateResponse(
+                request, "courier.html",
+                courier_context(request, error=str(exc)),
+                status_code=400,
+            )
+
+    # ------------------------------------------------------------------
+    # Profil Terpadu, Rekening Tujuan & Keamanan HP Hilang (Semua 3 Peran)
+    # ------------------------------------------------------------------
+    def _wallet_tab_url(role: str, query: str = "") -> str:
+        base = WORKSPACE_BY_ROLE.get(role, "/")
+        tab = "saldo" if role == "merchant" else "dompet"
+        return f"{base}?tab={tab}" + (f"&{query}" if query else "")
+
+    @app.post("/account/profile")
+    def account_profile_update(
+        request: Request,
+        full_name: str = Form(...),
+        whatsapp_number: str = Form(""),
+        default_address: str = Form(""),
+        payout_provider: str = Form(""),
+        payout_account: str = Form(""),
+        payout_holder: str = Form(""),
+    ):
+        user = current_user(request)
+        if not user:
+            return RedirectResponse("/", status_code=303)
+        from urllib.parse import quote
+        try:
+            delivery_service.update_account_profile(
+                resolved_db,
+                user_id=user["id"],
+                full_name=full_name,
+                whatsapp_number=whatsapp_number,
+                default_address=default_address,
+                payout_provider=payout_provider,
+                payout_account=payout_account,
+                payout_holder=payout_holder,
+            )
+            return RedirectResponse(_wallet_tab_url(user["role"], "msg=profil_tersimpan"), status_code=303)
+        except ValidationError as exc:
+            return RedirectResponse(_wallet_tab_url(user["role"], f"err={quote(str(exc))}"), status_code=303)
+
+    @app.post("/account/password")
+    def account_password_change(
+        request: Request,
+        current_password: str = Form(...),
+        new_password: str = Form(...),
+    ):
+        user = current_user(request)
+        if not user:
+            return RedirectResponse("/", status_code=303)
+        from urllib.parse import quote
+        try:
+            pod_service.change_password(
+                resolved_db,
+                user_id=user["id"],
+                current_password=current_password,
+                new_password=new_password,
+            )
+            return RedirectResponse(_wallet_tab_url(user["role"], "msg=pin_diubah"), status_code=303)
+        except (ValidationError, UserNotFoundError) as exc:
+            return RedirectResponse(_wallet_tab_url(user["role"], f"err={quote(str(exc))}"), status_code=303)
+
+    @app.post("/account/recovery-code")
+    def account_recovery_regenerate(
+        request: Request,
+        current_password: str = Form(...),
+    ):
+        user = current_user(request)
+        if not user:
+            return RedirectResponse("/", status_code=303)
+        from urllib.parse import quote
+        try:
+            res = pod_service.regenerate_recovery_code(
+                resolved_db,
+                user_id=user["id"],
+                current_password=current_password,
+            )
+            response = RedirectResponse(
+                _wallet_tab_url(user["role"], "msg=kode_pemulihan_baru"), status_code=303
+            )
+            set_recovery_flash(response, user["id"], res["recovery_code"])
+            return response
+        except (ValidationError, UserNotFoundError) as exc:
+            return RedirectResponse(_wallet_tab_url(user["role"], f"err={quote(str(exc))}"), status_code=303)
 
     # ------------------------------------------------------------------
     # Global exception handler — catat error tak terduga ke data/error.log

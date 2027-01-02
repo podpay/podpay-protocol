@@ -108,7 +108,30 @@
   }
 
   async function onScanSuccess(decodedText) {
-    var code = extractClaimCode(decodedText);
+    var raw = (decodedText || "").trim();
+    // Cek apakah ini QR POD-Delivery V2.0 (/delivery-scan/pickup/{id}?pin=... atau /delivery-scan/confirm/{id}?pin=...)
+    var deliveryPath = "";
+    try {
+      var du = new URL(raw, window.location.origin);
+      if (/^\/delivery-scan\/(pickup|confirm)\/\d+/i.test(du.pathname)) {
+        deliveryPath = du.pathname + du.search;
+      }
+    } catch (e) {}
+    if (!deliveryPath) {
+      var dm = raw.match(/(\/delivery-scan\/(?:pickup|confirm)\/\d+(?:\?[^\s]*)?)/i);
+      if (dm) deliveryPath = dm[1];
+    }
+    if (deliveryPath) {
+      if (navigator && typeof navigator.vibrate === "function") {
+        try { navigator.vibrate(45); } catch (e) {}
+      }
+      setStatus("QR POD-Delivery terbaca! Memproses Handshake...", false);
+      await closeScanner();
+      window.location.href = deliveryPath;
+      return;
+    }
+
+    var code = extractClaimCode(raw);
     if (!code) {
       setModalHint("QR terbaca, tapi kode klaim tidak ditemukan.", true);
       setStatus("QR terbaca, tapi kode klaim tidak ditemukan.", true);

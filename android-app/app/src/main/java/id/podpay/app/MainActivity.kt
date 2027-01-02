@@ -15,6 +15,7 @@ import android.provider.MediaStore
 import android.util.Base64
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
@@ -39,7 +40,7 @@ import java.io.FileOutputStream
 class MainActivity : AppCompatActivity() {
 
     companion object {
-        private const val PODPAY_URL = "https://podpay.id/"
+        private val PODPAY_URL: String get() = BuildConfig.START_URL
         private const val PODPAY_HOST = "podpay.id"
     }
 
@@ -51,8 +52,31 @@ class MainActivity : AppCompatActivity() {
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingCameraPermissionRequest: PermissionRequest? = null
+    private var pendingGeoOrigin: String? = null
+    private var pendingGeoCallback: GeolocationPermissions.Callback? = null
     private var lastBackPressedMs: Long = 0L
     private var hasLoadedOnce: Boolean = false
+
+    private val locationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val granted = (results[Manifest.permission.ACCESS_FINE_LOCATION] == true) ||
+            (results[Manifest.permission.ACCESS_COARSE_LOCATION] == true)
+        val cb = pendingGeoCallback
+        val origin = pendingGeoOrigin
+        pendingGeoCallback = null
+        pendingGeoOrigin = null
+        if (cb != null && origin != null) {
+            cb.invoke(origin, granted, false)
+        }
+        if (!granted) {
+            Toast.makeText(
+                this,
+                "Izin lokasi GPS diperlukan untuk peta & ongkir otomatis.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -148,6 +172,7 @@ class MainActivity : AppCompatActivity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
+            setGeolocationEnabled(true)
             mediaPlaybackRequiresUserGesture = false
             allowFileAccess = false
             allowContentAccess = true
@@ -157,7 +182,7 @@ class MainActivity : AppCompatActivity() {
             builtInZoomControls = false
             displayZoomControls = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            userAgentString = "$userAgentString PODPAY-Android/1.0"
+            userAgentString = "$userAgentString PODPAY-Android/2.0 role=${BuildConfig.APP_ROLE}"
         }
 
         webView.addJavascriptInterface(PodpayBridge(), "PODPAYAndroid")
@@ -215,6 +240,39 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String?,
+                callback: GeolocationPermissions.Callback?
+            ) {
+                if (origin == null || callback == null) return
+                val originHost = try { Uri.parse(origin).host?.lowercase() ?: "" } catch (_: Exception) { "" }
+                val isPodpayOrigin = originHost == PODPAY_HOST || originHost.endsWith(".$PODPAY_HOST")
+                if (!isPodpayOrigin) {
+                    callback.invoke(origin, false, false)
+                    return
+                }
+                val hasFine = ContextCompat.checkSelfPermission(
+                    this@MainActivity,
+                    Manifest.permission.ACCESS_FINE_LOCATION
+                ) == PackageManager.PERMISSION_GRANTED
+                val hasCoarse = ContextCompat.checkSelfPermission(
+                    this@MainActivity,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasFine || hasCoarse) {
+                    callback.invoke(origin, true, false)
+                } else {
+                    pendingGeoOrigin = origin
+                    pendingGeoCallback = callback
+                    locationPermissionLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        )
+                    )
+                }
+            }
+
             override fun onPermissionRequest(request: PermissionRequest?) {
                 val req = request ?: return
                 val originHost = req.origin?.host?.lowercase() ?: ""
@@ -292,7 +350,7 @@ class MainActivity : AppCompatActivity() {
                     lastBackPressedMs = now
                     Toast.makeText(
                         this@MainActivity,
-                        "Tekan kembali sekali lagi untuk keluar PODPAY",
+                        "Tekan kembali sekali lagi untuk keluar ${getString(R.string.app_name)}",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -329,6 +387,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     inner class PodpayBridge {
+        @JavascriptInterface
+        fun getAppRole(): String = BuildConfig.APP_ROLE
+
         @JavascriptInterface
         fun getInstalledDeliveryApps(role: String?): String {
             val isCourier = role?.trim()?.lowercase() == "courier"

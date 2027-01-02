@@ -1,33 +1,46 @@
-# PODPAY Android App (`android-app`)
+# PODPAY Android Apps (`android-app`) — 3 APK Terpisah per Peran
 
-Proyek Android Studio native (Kotlin) untuk menjalankan **PODPAY (`https://podpay.id/`)** langsung sebagai aplikasi smartphone Android (`.apk`) tanpa address bar browser.
+Satu proyek Android Studio (Kotlin) dengan **3 Product Flavors** sehingga menghasilkan **3 aplikasi APK terpisah** (bisa di-install **bersamaan di 1 HP** tanpa saling menimpa!):
 
-## Fitur Bawaan APK
-- **Ikon Aplikasi PODPAY** (dari `1.png`, semua kepadatan `mdpi`–`xxxhdpi`) & **Splash Screen** gelap elegan.
-- **Layar Penuh Tanpa Address Bar** + sesi login tersimpan otomatis (`CookieManager`).
-- **Kamera QRIS Layar Penuh + Flash + Upload Galeri** langsung terhubung ke izin `CAMERA` & pemilih galeri Android.
-- **Suara Koin PODPAY** langsung aktif tanpa blokir *autoplay*.
-- **Simpan Gambar QR ke Galeri HP** (`Pictures/PODPAY`) saat kasir klik *Unduh Gambar QR (PNG)*.
-- **Tautan Eksternal Otomatis:** tombol *Simpan ke WA* (`wa.me`) membuka aplikasi WhatsApp dan *Solscan* membuka browser luar.
-- **Tarik untuk Refresh** (*Swipe-to-Refresh*), **Tombol Back HP normal**, dan **Halaman Offline ramah**.
+| Aplikasi | Nama di Layar HP | Package ID (`applicationId`) | Halaman Awal |
+| :--- | :--- | :--- | :--- |
+| **1. Pembeli** (`customer`) | **PODPAY** | `id.podpay.customer` | `https://podpay.id/customer` |
+| **2. Warung** (`merchant`) | **PODPAY Warung** | `id.podpay.merchant` | `https://podpay.id/merchant` |
+| **3. Kurir** (`courier`) | **PODPAY Kurir** | `id.podpay.courier` | `https://podpay.id/courier` |
 
-## Cara Build APK di Android Studio (Laptop Rumah)
+## Fitur Bawaan Ketiga APK
+- **Ikon & Splash Screen Khas PODPAY** (dengan subjudul khusus tiap peran).
+- **Layar Penuh Tanpa Address Bar** + sesi login tersimpan terpisah per aplikasi (`CookieManager`).
+- **Izin GPS Lokasi Native (`ACCESS_FINE_LOCATION`)** untuk peta Leaflet & tombol *📍 GPS Saya*.
+- **Kamera QRIS Layar Penuh + Flash + Upload Galeri** untuk scan QR Handshake 1 & 2.
+- **Suara Coin-Bell PODPAY** langsung aktif tanpa blokir *autoplay*.
+- **Tautan Eksternal Otomatis:** *Google Maps (Jalur Motor)* membuka aplikasi Google Maps, *WA* membuka WhatsApp, dan *Solscan* membuka browser luar.
 
-Tidak perlu meng-install Python atau server `pod-protocol` di laptop rumah — aplikasi ini langsung terhubung online ke `https://podpay.id/` di RDP Singapura.
+---
 
-1. **Ambil kode dari GitHub** di laptop rumah:
-   ```bash
-   git clone https://github.com/podpay/podpay-protocol.git
+## Cara Build 3 APK Sekaligus di Android Studio (Laptop Rumah)
+
+Tidak perlu install Python atau server di laptop rumah — ketiga APK langsung terhubung live ke `https://podpay.id/`.
+
+### Cara 1 — Build Sekaligus 3 APK dalam 1 Perintah (Paling Cepat!)
+1. Update kode dari GitHub di laptop rumah (`git pull` atau unduh ZIP terbaru lalu ekstrak).
+2. Buka **Android Studio** → **Open** → pilih folder **`android-app`** → tunggu **Gradle Sync** selesai.
+3. Buka tab **Terminal** di pojok kiri bawah Android Studio, lalu jalankan:
+   ```powershell
+   .\gradlew.bat assembleDebug
    ```
-   *(atau unduh ZIP dari GitHub lalu ekstrak).*
-2. Buka **Android Studio** → klik **Open** → pilih folder **`podpay-protocol/android-app`** (bukan folder root).
-3. Tunggu **Gradle Sync** selesai (Android Studio otomatis mengunduh Gradle 8.9 & library AndroidX).
-   - *Catatan:* Bila Android Studio menampilkan popup tawaran *AGP Upgrade Assistant*, Anda boleh mengabaikannya atau menerima sesuai versi Android Studio Anda.
-4. Klik menu atas: **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
-5. Setelah selesai, klik **locate** pada notifikasi pojok kanan bawah. File APK siap install ada di:
-   ```
-   android-app/app/build/outputs/apk/debug/app-debug.apk
-   ```
-6. Kirim `app-debug.apk` ke HP Android Anda (via kabel USB / WhatsApp / Google Drive) lalu install!
+4. Selesai! Ketiga file APK langsung jadi di folder masing-masing:
+   - **Pembeli:** `android-app\app\build\outputs\apk\customer\debug\app-customer-debug.apk`
+   - **Warung:** `android-app\app\build\outputs\apk\merchant\debug\app-merchant-debug.apk`
+   - **Kurir:** `android-app\app\build\outputs\apk\courier\debug\app-courier-debug.apk`
 
-> **Catatan Update:** Setiap kali tampilan atau fitur di `https://podpay.id/` (RDP Singapura) diperbarui, aplikasi di HP Anda **otomatis ikut ter-update** tanpa perlu build ulang APK.
+### Cara 2 — Build Satu per Satu Lewat Menu Android Studio
+1. Klik tab **Build Variants** (samping kiri bawah Android Studio).
+2. Pilih salah satu variant:
+   - `customerDebug` → **PODPAY** (Pembeli)
+   - `merchantDebug` → **PODPAY Warung** (Merchant)
+   - `courierDebug` → **PODPAY Kurir** (Driver)
+3. Klik menu atas: **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
+4. Ulangi untuk 2 variant lainnya, lalu kirim ketiga APK ke HP Android & install bersamaan!
+
+> **Catatan Update:** Setiap kali tampilan atau fitur di `https://podpay.id/` diperbarui, ketiga APK di HP Anda **otomatis ikut ter-update** tanpa perlu build ulang APK.

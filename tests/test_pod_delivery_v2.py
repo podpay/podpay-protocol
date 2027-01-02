@@ -1,0 +1,293 @@
+"""End-to-End unit tests untuk POD-Delivery V2.0 (Registrasi Lokasi Peta, Menu, Ongkir Jarak, Order, Bursa Kurir & Handshake)."""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from fastapi.testclient import TestClient
+
+from app import create_app
+from pod_core import delivery_service, pod_service
+from pod_core.database import init_db
+from pod_core.solana_client import SolanaProofClient
+
+
+class TestPodDeliveryV2EndToEnd(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.db = Path(self._tmp.name) / "delivery_v2.db"
+        init_db(self.db)
+        kp = Path(self._tmp.name) / "devnet_keypair.json"
+        solana = SolanaProofClient(keypair_path=kp, mode="offline")
+        self.app = create_app(db_path=self.db, solana_client=solana, session_secret="test-v2-secret")
+        self.http = TestClient(self.app)
+
+    def test_distance_and_fair_ongkir_tiers(self):
+        # Pickup selalu Rp0
+        d0, f0 = delivery_service.calculate_delivery_fee(-6.2, 106.8, -6.21, 106.81, "PICKUP")
+        self.assertEqual((d0, f0), (0.0, 0))
+        # Jarak dekat <= 2 km -> Rp5.000
+        d1, f1 = delivery_service.calculate_delivery_fee(-6.2000, 106.8000, -6.2050, 106.8050, "DELIVERY")
+        self.assertLessEqual(d1, 2.0)
+        self.assertEqual(f1, 5_000)
+        # Jarak menengah 2 - 4 km -> Rp8.000
+        d2, f2 = delivery_service.calculate_delivery_fee(-6.2000, 106.8000, -6.2200, 106.8000, "DELIVERY")
+        self.assertGreater(d2, 2.0)
+        self.assertLessEqual(d2, 4.0)
+        self.assertEqual(f2, 8_000)
+        # Jarak jauh > 4 km -> Rp8.000 + Rp2.000/km
+        d3, f3 = delivery_service.calculate_delivery_fee(-6.2000, 106.8000, -6.2500, 106.8000, "DELIVERY")
+        self.assertGreater(d3, 4.0)
+        self.assertGreater(f3, 8_000)
+
+    def test_full_delivery_lifecycle_merchant_customer_courier(self):
+        # 1) Merchant daftar dengan alamat & pin peta warung
+        r_m = self.http.post("/register", data={
+            "full_name": "Ibu Sari",
+            "username_or_phone": "081111222233",
+            "role": "merchant",
+            "shop_name": "Warung Ayam Bu Sari",
+            "password": "password123",
+            "address": "Jl. Melati No. 12",
+            "lat": "-6.208800",
+            "lng": "106.845600",
+            "whatsapp_number": "081111222233",
+        }, follow_redirects=False)
+        self.assertEqual(r_m.status_code, 303)
+        m_page = self.http.get("/merchant")
+        self.assertEqual(m_page.status_code, 200)
+        self.assertIn("Warung Ayam Bu Sari", m_page.text)
+        self.assertNotIn("Integrasi Delivery App", m_page.text)  # bersih dari GoFood/Grab/Shopee!
+
+        # Tambah menu warung
+        add_menu = self.http.post("/merchant/menu/add", data={
+            "name": "Nasi Ayam Bakar Madu",
+            "price_idr": "22000",
+            "description": "Lalapan + sambal",
+        }, follow_redirects=False)
+        self.assertEqual(add_menu.status_code, 303)
+        m_user = next(u for u in pod_service.list_users(self.db) if u["handle"] == "081111222233")
+        merchant = pod_service.get_merchant_for_user(self.db, m_user["id"])
+        items = delivery_service.list_menu_items(self.db, merchant["id"])
+        self.assertEqual(len(items), 1)
+        menu_id = items[0]["id"]
+
+        # 2) Customer daftar dengan alamat & pin peta rumah -> lihat warung & pesan!
+        self.http.post("/logout", follow_redirects=False)
+        r_c = self.http.post("/register", data={
+            "full_name": "Rina Pembeli",
+            "username_or_phone": "082222333344",
+            "role": "customer",
+            "password": "password123",
+            "address": "Perum Griya Indah C4",
+            "lat": "-6.215000",
+            "lng": "106.848000",
+        }, follow_redirects=False)
+        self.assertEqual(r_c.status_code, 303)
+        c_page = self.http.get("/customer")
+        self.assertEqual(c_page.status_code, 200)
+        self.assertIn("Warung Ayam Bu Sari", c_page.text)
+        self.assertIn("Nasi Ayam Bakar Madu", c_page.text)
+
+        co = self.http.post("/api/delivery/orders", json={
+            "merchant_id": merchant["id"],
+            "items": [{"menu_item_id": menu_id, "qty": 2}],
+            "fulfillment_type": "DELIVERY",
+            "payment_method": "COD",
+            "delivery_notes": "Sambal pisah",
+        })
+        self.assertEqual(co.status_code, 200, co.text)
+        order = co.json()["order"]
+        self.assertEqual(order["subtotal_idr"], 44_000)
+        self.assertEqual(order["delivery_fee_idr"], 5_000)  # ~1 km -> Rp5.000!
+        self.assertEqual(order["total_idr"], 49_000)
+        self.assertEqual(order["status"], "PENDING_MERCHANT")
+        order_id = order["id"]
+        pickup_pin = order["pickup_pin"]
+        delivery_pin = order["delivery_pin"]
+
+        # 3) Merchant buka halaman /merchant dengan order masuk aktif -> terima & masak order -> QR Barcode tampil!
+        self.http.post("/logout", follow_redirects=False)
+        self.http.post("/login", data={"handle": "081111222233", "password": "password123"}, follow_redirects=False)
+        m_with_order = self.http.get("/merchant")
+        self.assertEqual(m_with_order.status_code, 200)
+        self.assertIn("Nasi Ayam Bakar Madu", m_with_order.text)
+        acc = self.http.post(f"/merchant/delivery-orders/{order_id}/accept", follow_redirects=False)
+        self.assertEqual(acc.status_code, 303)
+        m_qr = self.http.get("/merchant")
+        self.assertIn(f"/delivery-scan/pickup/{order_id}?pin={pickup_pin}", m_qr.text)
+
+        # 4) Kurir daftar -> online -> ambil order dari Bursa -> Handshake 1 via QR Scan 1-Klik!
+        self.http.post("/logout", follow_redirects=False)
+        self.http.post("/register", data={
+            "full_name": "Budi Kurir",
+            "username_or_phone": "083333444455",
+            "role": "courier",
+            "password": "password123",
+        }, follow_redirects=False)
+        self.http.post("/api/courier/online", json={"is_online": True})
+        bursa = self.http.get("/api/courier/bursa").json()
+        self.assertEqual(len(bursa["bursa_orders"]), 1)
+        self.assertEqual(bursa["bursa_orders"][0]["order_code"], order["order_code"])
+
+        claim_resp = self.http.post(f"/courier/bursa/{order_id}/claim", follow_redirects=False)
+        self.assertEqual(claim_resp.status_code, 303)
+
+        pickup_resp = self.http.get(
+            f"/delivery-scan/pickup/{order_id}?pin={pickup_pin}",
+            follow_redirects=False,
+        )
+        self.assertEqual(pickup_resp.status_code, 303)
+        c_qr = self.http.get("/courier?tab=antaran")
+        self.assertEqual(c_qr.status_code, 200)
+        self.assertIn(f"/delivery-scan/confirm/{order_id}?pin={delivery_pin}", c_qr.text)
+
+        # 5) Customer konfirmasi terima makanan via QR Scan 1-Klik (Handshake 2 -> COMPLETED + $POD!)
+        self.http.post("/logout", follow_redirects=False)
+        self.http.post("/login", data={"handle": "082222333344", "password": "password123"}, follow_redirects=False)
+        conf = self.http.get(f"/delivery-scan/confirm/{order_id}?pin={delivery_pin}")
+        self.assertEqual(conf.status_code, 200, conf.text)
+        self.assertIn("QR Handshake 2 sukses!", conf.text)
+        orders_after = self.http.get("/api/customer/delivery-orders").json()["orders"]
+        self.assertEqual(orders_after[0]["status"], "COMPLETED")
+        self.assertIsNotNone(orders_after[0]["pod_order_id"])
+
+        # Verifikasi 4-Way Split Makanan (Rp44.000 = 44 POD) + POD Ongkir Jarak 80/20 (Rp5.000 = 5 POD -> +4 Kurir, +1 Konsumen)
+        c_user = next(u for u in pod_service.list_users(self.db) if u["handle"] == "082222333344")
+        k_user = next(u for u in pod_service.list_users(self.db) if u["handle"] == "083333444455")
+        c_sum = pod_service.user_token_summary(self.db, c_user["id"])
+        k_sum = pod_service.user_token_summary(self.db, k_user["id"])
+        m_sum = pod_service.user_token_summary(self.db, m_user["id"])
+        # Makanan 44 POD -> Cust 22(+1 sisa=23), Cour 13, Merch 6, Proto 2
+        # Ongkir 5 POD -> Cour +4 (17), Cust +1 (24)
+        self.assertEqual(c_sum["tx_confirmed_total"], 24)
+        self.assertEqual(k_sum["tx_confirmed_total"], 17)
+        self.assertEqual(m_sum["tx_confirmed_total"], 6)
+        self.assertTrue(pod_service.verify_chain(self.db)["valid"])
+
+    def test_distance_fee_pod_80_20_cap_and_paper_page(self):
+        # Contoh Mie Ayam Rp15.000 jarak 5 km (ongkir Rp10.000):
+        # Food 15 POD -> Cust 9 (7 + 2 sisa pembulatan), Cour 4, Merch 2, Proto 0
+        # Fee 10 POD -> Cour +8 (12), Cust +2 (11)
+        s5 = pod_service.compute_split(15_000, pod_service.TX_DELIVERY, block_number=1, delivery_fee_idr=10_000)
+        self.assertEqual(s5["courier"], 12)
+        self.assertEqual(s5["customer"], 11)
+        self.assertEqual(s5["merchant"], 2)
+        self.assertEqual(s5["protocol"], 0)
+
+        # Anti-tuyul Cap 10 km / Rp20.000: ongkir Rp100.000 tetap mentok di 20 POD (+16 Cour, +4 Cust)
+        scap = pod_service.compute_split(15_000, pod_service.TX_DELIVERY, block_number=1, delivery_fee_idr=100_000)
+        self.assertEqual(scap["courier"], 4 + 16)
+        self.assertEqual(scap["customer"], 9 + 4)
+
+        # Halaman publik /paper ramah awam + kalkulator simulasi
+        paper = self.http.get("/paper")
+        self.assertEqual(paper.status_code, 200)
+        self.assertIn("Cara Kerja &amp; Bagi Hasil Adil PODPAY", paper.text)
+        self.assertIn('id="kalkulator-pod"', paper.text)
+        self.assertIn("80% Kurir", paper.text)
+
+    def test_rupiah_wallet_safe_cancel_and_profile_security_for_all_3_roles(self):
+        # 1) Daftar Merchant, Customer, Kurir
+        self.http.post("/register", data={
+            "full_name": "Warung Maju", "username_or_phone": "081111000011",
+            "role": "merchant", "shop_name": "Warung Maju", "password": "password123",
+            "address": "Jl. Mawar 1", "lat": "-6.2000", "lng": "106.8000",
+        }, follow_redirects=False)
+        self.http.post("/merchant/menu/add", data={"name": "Soto Ayam", "price_idr": "25000"}, follow_redirects=False)
+        # Update profil + rekening DANA warung
+        pr_m = self.http.post("/account/profile", data={
+            "full_name": "Warung Maju Jaya", "whatsapp_number": "081111000011",
+            "default_address": "Jl. Mawar 1", "payout_provider": "DANA",
+            "payout_account": "081111000011", "payout_holder": "Ibu Maju",
+        }, follow_redirects=False)
+        self.assertEqual(pr_m.status_code, 303)
+        m_page = self.http.get("/merchant?tab=saldo")
+        self.assertIn("Dompet Rupiah Warung", m_page.text)
+        self.assertIn("DANA · 081111000011", m_page.text)
+        self.assertIn("Keamanan HP Hilang", m_page.text)
+
+        m_user = next(u for u in pod_service.list_users(self.db) if u["handle"] == "081111000011")
+        merchant = pod_service.get_merchant_for_user(self.db, m_user["id"])
+        menu_id = delivery_service.list_menu_items(self.db, merchant["id"])[0]["id"]
+
+        # 2) Customer daftar -> buat order #1 -> BATALKAN saat PENDING_MERCHANT (BOLEH!)
+        self.http.post("/logout", follow_redirects=False)
+        self.http.post("/register", data={
+            "full_name": "Andi Pembeli", "username_or_phone": "082222000022",
+            "role": "customer", "password": "password123",
+            "address": "Jl. Melati 5", "lat": "-6.2100", "lng": "106.8000",
+        }, follow_redirects=False)
+        o1 = self.http.post("/api/delivery/orders", json={
+            "merchant_id": merchant["id"], "items": [{"menu_item_id": menu_id, "qty": 1}],
+            "fulfillment_type": "DELIVERY", "payment_method": "COD",
+        }).json()["order"]
+        c_cancel1 = self.http.post(f"/customer/delivery-orders/{o1['id']}/cancel", follow_redirects=False)
+        self.assertEqual(c_cancel1.status_code, 303)
+
+        # Buat order #2 -> Merchant terima -> Customer coba cancel (HARUS DITOLAK 400!)
+        o2 = self.http.post("/api/delivery/orders", json={
+            "merchant_id": merchant["id"], "items": [{"menu_item_id": menu_id, "qty": 2}],
+            "fulfillment_type": "DELIVERY", "payment_method": "COD",
+        }).json()["order"]
+        self.http.post("/logout", follow_redirects=False)
+        self.http.post("/login", data={"handle": "081111000011", "password": "password123"}, follow_redirects=False)
+        self.http.post(f"/merchant/delivery-orders/{o2['id']}/accept", follow_redirects=False)
+
+        self.http.post("/logout", follow_redirects=False)
+        self.http.post("/login", data={"handle": "082222000022", "password": "password123"}, follow_redirects=False)
+        c_cancel2 = self.http.post(f"/customer/delivery-orders/{o2['id']}/cancel")
+        self.assertEqual(c_cancel2.status_code, 400)
+
+        # 3) Kurir daftar -> simpan GoPay -> klaim order #2 -> lepas balik ke Bursa (BOLEH sebelum pickup!)
+        self.http.post("/logout", follow_redirects=False)
+        self.http.post("/register", data={
+            "full_name": "Dedi Kurir", "username_or_phone": "083333000033",
+            "role": "courier", "password": "password123",
+        }, follow_redirects=False)
+        self.http.post("/account/profile", data={
+            "full_name": "Dedi Kurir", "whatsapp_number": "083333000033",
+            "payout_provider": "GoPay", "payout_account": "083333000033", "payout_holder": "Dedi",
+        }, follow_redirects=False)
+        self.http.post(f"/courier/bursa/{o2['id']}/claim", follow_redirects=False)
+
+        # Saat order aktif di tangan kurir -> Dompet Rupiah menunjukkan Pending Rp5.000!
+        k_user = next(u for u in pod_service.list_users(self.db) if u["handle"] == "083333000033")
+        k_wal_pend = delivery_service.get_rupiah_wallet_summary(self.db, user_id=k_user["id"], role="courier")
+        self.assertEqual(k_wal_pend["pending_idr"], 5_000)
+        self.assertEqual(k_wal_pend["completed_idr"], 0)
+
+        # Lepas balik ke Bursa sebelum pickup -> berhasil!
+        rel = self.http.post(f"/courier/delivery-orders/{o2['id']}/cancel", follow_redirects=False)
+        self.assertEqual(rel.status_code, 303)
+        self.assertEqual(len(self.http.get("/api/courier/bursa").json()["bursa_orders"]), 1)
+
+        # Klaim lagi -> Pickup (Handshake 1) -> coba cancel setelah pickup (HARUS DITOLAK 400!)
+        self.http.post(f"/courier/bursa/{o2['id']}/claim", follow_redirects=False)
+        self.http.post(f"/courier/delivery-orders/{o2['id']}/pickup", data={"pickup_pin": o2["pickup_pin"]}, follow_redirects=False)
+        rel_after = self.http.post(f"/courier/delivery-orders/{o2['id']}/cancel")
+        self.assertEqual(rel_after.status_code, 400)
+
+        # Tes ganti PIN/Password & buat ulang Kode Pemulihan HP Hilang di Profil Kurir
+        pw_chg = self.http.post("/account/password", data={
+            "current_password": "password123", "new_password": "passwordbaru99",
+        }, follow_redirects=False)
+        self.assertEqual(pw_chg.status_code, 303)
+        self.assertIn("msg=pin_diubah", pw_chg.headers["location"])
+
+        rec_reg = self.http.post("/account/recovery-code", data={
+            "current_password": "passwordbaru99",
+        }, follow_redirects=False)
+        self.assertEqual(rec_reg.status_code, 303)
+        k_page = self.http.get("/courier?tab=dompet")
+        self.assertEqual(k_page.status_code, 200)
+        self.assertIn("Dompet Rupiah Kurir", k_page.text)
+        self.assertIn("GoPay · 083333000033", k_page.text)
+        self.assertIn('id="recovery-code-banner"', k_page.text)
+
+
+if __name__ == "__main__":
+    unittest.main()

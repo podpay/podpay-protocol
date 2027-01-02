@@ -15,8 +15,9 @@
   <link rel="shortcut icon" href="/static/favicon.ico?v=2" type="image/x-icon" />
   <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png?v=2" />
   <script src="https://cdn.tailwindcss.com"></script>
+  {% block head %}{% endblock %}
 </head>
-<body class="bg-slate-100 min-h-screen text-slate-800 antialiased">
+<body class="{% block body_class %}bg-slate-100 min-h-screen text-slate-800 antialiased{% endblock %}">
   {% block content %}{% endblock %}
   <script src="/static/podpay-sound.js?v=3"></script>
   {% block scripts %}{% endblock %}

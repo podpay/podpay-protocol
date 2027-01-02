@@ -1,0 +1,468 @@
+{% extends "base.html" %}
+{% block title %}Buku Saku PODPAY — Cara Kerja &amp; Bagi Hasil Adil{% endblock %}
+
+{% block head %}
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+<style>
+  body {
+    font-family: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, sans-serif;
+    background: #060913;
+    color: #f8fafc;
+  }
+  .tabular-nums { font-variant-numeric: tabular-nums; }
+</style>
+{% endblock %}
+
+{% block body_class %}bg-[#060913] min-h-screen text-slate-100 antialiased selection:bg-emerald-500/30{% endblock %}
+
+{% block content %}
+<div class="min-h-screen bg-[#060913] pb-16">
+  <!-- Top Bar -->
+  <header class="sticky top-0 z-30 bg-[#090F1E]/90 backdrop-blur-xl border-b border-white/10">
+    <div class="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+      <a href="/" class="flex items-center gap-2.5 min-w-0">
+        <div class="w-9 h-9 rounded-xl bg-white/5 border border-white/10 p-1 flex items-center justify-center shrink-0">
+          <img src="/static/favicon-192x192.png" alt="PODPAY" class="w-full h-full object-contain" />
+        </div>
+        <div class="min-w-0">
+          <span class="font-extrabold text-sm text-white block leading-none">PODPAY Paper</span>
+          <span class="text-[11px] text-slate-400 block truncate mt-0.5">Buku Saku Ekonomi &amp; Bagi Hasil</span>
+        </div>
+      </a>
+      <div class="flex items-center gap-2 shrink-0">
+        {% if current_user %}
+        <a href="{{ '/' + current_user.role }}" class="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs transition">
+          ← Dashboard {{ current_user.role | capitalize }}
+        </a>
+        {% else %}
+        <a href="/#masuk" class="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs transition">
+          Masuk / Daftar
+        </a>
+        {% endif %}
+        <a href="/explorer" class="hidden sm:inline-flex px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 font-bold text-xs transition">
+          PODPAY Scan
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-4xl mx-auto px-4 pt-6 space-y-6">
+
+    <!-- 1. HERO: Judul Ramah Orang Awam -->
+    <section class="rounded-3xl bg-gradient-to-br from-emerald-600/25 via-[#111A2E] to-indigo-600/25 border border-emerald-400/30 p-6 sm:p-8 shadow-2xl">
+      <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-[11px] font-extrabold uppercase tracking-wider">
+        <span>📘</span> Buku Saku PODPAY · Edisi V2.0
+      </div>
+      <h1 class="text-2xl sm:text-4xl font-extrabold text-white mt-3 leading-tight tracking-tight">
+        Cara Kerja &amp; Bagi Hasil Adil PODPAY
+      </h1>
+      <p class="text-sm sm:text-base text-slate-300 mt-3 leading-relaxed max-w-2xl">
+        <strong>Jualan tanpa potongan, antar tanpa dipalak, belanja jadi aset digital.</strong>
+        Halaman ini menjelaskan dengan bahasa sederhana bagaimana setiap transaksi nyata di PODPAY melahirkan poin digital <strong>$POD</strong> yang adil bagi <strong>Konsumen, Kurir, Warung, dan Protokol</strong>.
+      </p>
+
+      <!-- Live Network Strip -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-6">
+        <div class="rounded-2xl bg-slate-950/70 border border-white/10 p-3.5">
+          <p class="text-[10px] uppercase tracking-wider text-slate-400">Nilai Dasar Mint</p>
+          <p class="text-base sm:text-lg font-extrabold text-emerald-400 mt-0.5 tabular-nums">1 POD / Rp{{ pod_reference_idr | idr }}</p>
+          <p class="text-[11px] text-slate-400">Min. order Rp10.000</p>
+        </div>
+        <div class="rounded-2xl bg-slate-950/70 border border-white/10 p-3.5">
+          <p class="text-[10px] uppercase tracking-wider text-slate-400">Era Halving Aktif</p>
+          <p class="text-base sm:text-lg font-extrabold text-white mt-0.5 tabular-nums">Era {{ halving.era }} ({{ halving.mint_rate_percent }}%)</p>
+          <p class="text-[11px] text-slate-400">Blok #{{ stats.total }} · Sisa {{ halving.blocks_remaining }} blok</p>
+        </div>
+        <div class="rounded-2xl bg-slate-950/70 border border-white/10 p-3.5">
+          <p class="text-[10px] uppercase tracking-wider text-slate-400">Batas Suplai Total</p>
+          <p class="text-base sm:text-lg font-extrabold text-sky-300 mt-0.5 tabular-nums">100 Juta POD</p>
+          <p class="text-[11px] text-slate-400">0% Pre-mine · Anti-inflasi</p>
+        </div>
+        <div class="rounded-2xl bg-slate-950/70 border border-white/10 p-3.5">
+          <p class="text-[10px] uppercase tracking-wider text-slate-400">Sudah Ter-mint</p>
+          <p class="text-base sm:text-lg font-extrabold text-amber-300 mt-0.5 tabular-nums">{{ stats.total_minted | idr }} POD</p>
+          <p class="text-[11px] text-slate-400">Dari {{ stats.confirmed }} order sah</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. KENAPA PODPAY ADIL UNTUK SEMUA? -->
+    <section class="grid sm:grid-cols-3 gap-3">
+      <div class="rounded-3xl bg-[#111A2E] border border-white/10 p-5 space-y-2">
+        <p class="text-2xl">🍜</p>
+        <h2 class="font-extrabold text-base text-white">Warung: 0% Komisi</h2>
+        <p class="text-xs text-slate-300 leading-relaxed">
+          Uang jualan <strong>100% utuh milik warung</strong> (tanpa potongan 20%–30%). Setiap transaksi sah justru memberi <strong>bonus $POD</strong> yang otomatis menaikkan Kuota Harian warung (+Rp3.000 per POD).
+        </p>
+      </div>
+      <div class="rounded-3xl bg-[#111A2E] border border-white/10 p-5 space-y-2">
+        <p class="text-2xl">🛵</p>
+        <h2 class="font-extrabold text-base text-white">Kurir: 100% Ongkir + Bonus Jarak</h2>
+        <p class="text-xs text-slate-300 leading-relaxed">
+          Ongkir tunai <strong>100% masuk kantong kurir</strong> (bensin &amp; tenaga aman di Rupiah). Ditambah lagi dapat <strong>30% $POD makanan + 80% $POD ongkir jarak</strong> — makin jauh, makin besar hadiahnya!
+        </p>
+      </div>
+      <div class="rounded-3xl bg-[#111A2E] border border-white/10 p-5 space-y-2">
+        <p class="text-2xl">🛍️</p>
+        <h2 class="font-extrabold text-base text-white">Konsumen: Harga Asli + Cashback</h2>
+        <p class="text-xs text-slate-300 leading-relaxed">
+          Beli makanan sesuai <strong>harga asli di warung</strong> tanpa markup aplikasi, lalu dapat jatah terbesar <strong>50%–65% $POD makanan + 20% $POD ongkir</strong> setiap kali konfirmasi terima pesanan.
+        </p>
+      </div>
+    </section>
+
+    <!-- 3. RUMUS PEMBAGIAN 4 PIHAK + KEADILAN JARAK KURIR -->
+    <section class="rounded-3xl bg-[#111A2E] border border-white/10 p-6 space-y-5">
+      <div>
+        <span class="text-[11px] font-extrabold uppercase tracking-wider text-emerald-400">Bagian 1 · Pembagian Poin $POD</span>
+        <h2 class="text-xl font-extrabold text-white mt-1">Dari Mana Jumlah $POD di Setiap Transaksi?</h2>
+        <p class="text-xs sm:text-sm text-slate-300 mt-1.5 leading-relaxed">
+          Setiap transaksi minimal <strong>Rp10.000</strong> menghasilkan <strong>1 POD per Rp1.000</strong> (pada Era 1, dan berkurang separuh tiap 100 blok seperti sistem <em>Halving</em> Bitcoin agar makin langka). Token <strong>hanya lahir</strong> jika serah-terima benar-benar terjadi (lolos PIN Terima / Handshake 2).
+        </p>
+      </div>
+
+      <div class="grid md:grid-cols-2 gap-4">
+        <!-- 4-Way Split Makanan -->
+        <div class="rounded-2xl bg-slate-950/70 border border-emerald-400/25 p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="font-extrabold text-sm text-white">🛵 Pesan Antar Kurir (4 Pihak)</h3>
+            <span class="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-extrabold">4-WAY SPLIT</span>
+          </div>
+          <p class="text-[11px] text-slate-400">Dari nilai <strong>Harga Makanan</strong> (contoh Rp100.000 = 100 POD):</p>
+          <div class="space-y-2 text-xs">
+            <div>
+              <div class="flex justify-between font-bold"><span>🛍️ Konsumen (Pembeli)</span><span class="text-emerald-400">50% (50 POD)</span></div>
+              <div class="h-2 rounded-full bg-slate-800 mt-1 overflow-hidden"><div class="h-full bg-emerald-400" style="width:50%"></div></div>
+            </div>
+            <div>
+              <div class="flex justify-between font-bold"><span>🛵 Kurir Pengantar</span><span class="text-sky-400">30% (30 POD)</span></div>
+              <div class="h-2 rounded-full bg-slate-800 mt-1 overflow-hidden"><div class="h-full bg-sky-400" style="width:30%"></div></div>
+            </div>
+            <div>
+              <div class="flex justify-between font-bold"><span>🍜 Toko / Warung</span><span class="text-indigo-400">15% (15 POD)</span></div>
+              <div class="h-2 rounded-full bg-slate-800 mt-1 overflow-hidden"><div class="h-full bg-indigo-400" style="width:15%"></div></div>
+            </div>
+            <div>
+              <div class="flex justify-between font-bold"><span>🏛️ Kas POD-Protocol</span><span class="text-amber-300">5% (5 POD)</span></div>
+              <div class="h-2 rounded-full bg-slate-800 mt-1 overflow-hidden"><div class="h-full bg-amber-400" style="width:5%"></div></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3-Way Split Walk-in / Pickup -->
+        <div class="rounded-2xl bg-slate-950/70 border border-indigo-400/25 p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="font-extrabold text-sm text-white">🧾 Walk-in / Ambil Sendiri (3 Pihak)</h3>
+            <span class="px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 text-[10px] font-extrabold">3-WAY SPLIT</span>
+          </div>
+          <p class="text-[11px] text-slate-400">Tanpa kurir — jatah kurir dialihkan ke 3 pihak (contoh Rp100.000 = 100 POD):</p>
+          <div class="space-y-2 text-xs">
+            <div>
+              <div class="flex justify-between font-bold"><span>🛍️ Konsumen (Pembeli)</span><span class="text-emerald-400">65% (65 POD)</span></div>
+              <div class="h-2 rounded-full bg-slate-800 mt-1 overflow-hidden"><div class="h-full bg-emerald-400" style="width:65%"></div></div>
+            </div>
+            <div>
+              <div class="flex justify-between font-bold"><span>🍜 Toko / Warung</span><span class="text-indigo-400">25% (25 POD)</span></div>
+              <div class="h-2 rounded-full bg-slate-800 mt-1 overflow-hidden"><div class="h-full bg-indigo-400" style="width:25%"></div></div>
+            </div>
+            <div>
+              <div class="flex justify-between font-bold"><span>🏛️ Kas POD-Protocol</span><span class="text-amber-300">10% (10 POD)</span></div>
+              <div class="h-2 rounded-full bg-slate-800 mt-1 overflow-hidden"><div class="h-full bg-amber-400" style="width:10%"></div></div>
+            </div>
+          </div>
+          <p class="text-[11px] text-slate-400 pt-1">
+            💡 Bonus <strong>Referral +2%</strong> diambil langsung dari <strong>Kas POD-Protocol</strong>, jadi <strong>0% inflasi</strong> (tidak mencetak token tambahan).
+          </p>
+        </div>
+      </div>
+
+      <!-- Keadilan Jarak Kurir (Opsi 1) -->
+      <div class="rounded-2xl bg-gradient-to-br from-sky-500/15 to-emerald-500/10 border border-sky-400/35 p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span class="text-[10px] font-extrabold uppercase tracking-wider text-sky-300">Fitur Keadilan Kurir · POD Ongkir Jarak</span>
+            <h3 class="text-base sm:text-lg font-extrabold text-white mt-0.5">Bagaimana Kalau Pembeli Pesan Murah Tapi Jaraknya Jauh?</h3>
+          </div>
+          <span class="px-3 py-1 rounded-full bg-sky-500/20 border border-sky-400/40 text-sky-200 text-xs font-extrabold">
+            80% Kurir · 20% Konsumen
+          </span>
+        </div>
+        <p class="text-xs sm:text-sm text-slate-200 leading-relaxed">
+          Bayangkan ada pesanan <strong>Mie Ayam Rp15.000</strong> sejauh <strong>5 km</strong> (ongkir Rp10.000). Jika $POD hanya dihitung dari harga makanan, kurir cuma dapat 4 POD — tidak adil untuk bensin dan tenaganya!
+          Karena ongkir juga <strong>transaksi ekonomi nyata</strong>, PODPAY memberi tambahan <strong>1 POD per Rp1.000 ongkir</strong> (maksimal batas anti-tuyul <strong>10 km / Rp20.000</strong> per order), lalu dibagi <strong>80% untuk Kurir</strong> dan <strong>20% cashback untuk Konsumen</strong>.
+        </p>
+
+        <!-- Tabel Contoh Nyata Mie Ayam Rp15.000 -->
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr class="border-b border-white/15 text-slate-400">
+                <th class="py-2 pr-3">Jarak Antar</th>
+                <th class="py-2 px-3">Ongkir Cash (100% Kurir)</th>
+                <th class="py-2 px-3">POD Makanan (Rp15rb)</th>
+                <th class="py-2 px-3">Bonus POD Jarak</th>
+                <th class="py-2 pl-3 text-emerald-300">Total Kurir Terima</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-white/10 tabular-nums">
+              <tr>
+                <td class="py-2.5 pr-3 font-bold text-white">≤ 2 km (mis. 1,5 km)</td>
+                <td class="py-2.5 px-3 font-bold text-emerald-400">Rp5.000</td>
+                <td class="py-2.5 px-3">4 POD</td>
+                <td class="py-2.5 px-3 text-sky-300">+4 POD</td>
+                <td class="py-2.5 pl-3 font-extrabold text-white">Rp5.000 + 8 POD</td>
+              </tr>
+              <tr>
+                <td class="py-2.5 pr-3 font-bold text-white">2 – 4 km (mis. 3 km)</td>
+                <td class="py-2.5 px-3 font-bold text-emerald-400">Rp8.000</td>
+                <td class="py-2.5 px-3">4 POD</td>
+                <td class="py-2.5 px-3 text-sky-300">+6 POD</td>
+                <td class="py-2.5 pl-3 font-extrabold text-white">Rp8.000 + 10 POD</td>
+              </tr>
+              <tr>
+                <td class="py-2.5 pr-3 font-bold text-white">5 km</td>
+                <td class="py-2.5 px-3 font-bold text-emerald-400">Rp10.000</td>
+                <td class="py-2.5 px-3">4 POD</td>
+                <td class="py-2.5 px-3 text-sky-300">+8 POD</td>
+                <td class="py-2.5 pl-3 font-extrabold text-white">Rp10.000 + 12 POD</td>
+              </tr>
+              <tr>
+                <td class="py-2.5 pr-3 font-bold text-white">7 km</td>
+                <td class="py-2.5 px-3 font-bold text-emerald-400">Rp14.000</td>
+                <td class="py-2.5 px-3">4 POD</td>
+                <td class="py-2.5 px-3 text-sky-300">+11 POD</td>
+                <td class="py-2.5 pl-3 font-extrabold text-white">Rp14.000 + 15 POD</td>
+              </tr>
+              <tr>
+                <td class="py-2.5 pr-3 font-bold text-white">≥ 10 km (Cap Anti-Tuyul)</td>
+                <td class="py-2.5 px-3 font-bold text-emerald-400">Rp20.000+</td>
+                <td class="py-2.5 px-3">4 POD</td>
+                <td class="py-2.5 px-3 text-sky-300">+16 POD (maks)</td>
+                <td class="py-2.5 pl-3 font-extrabold text-white">Ongkir Utuh + 20 POD</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. KALKULATOR SIMULASI INTERAKTIF (Ramah Awam) -->
+    <section id="kalkulator-pod" class="rounded-3xl bg-[#111A2E] border border-emerald-400/30 p-6 space-y-5 shadow-xl">
+      <div>
+        <span class="text-[11px] font-extrabold uppercase tracking-wider text-emerald-400">Bagian 2 · Coba Hitung Sendiri</span>
+        <h2 class="text-xl font-extrabold text-white mt-1">🧮 Kalkulator Simulasi Bagi Hasil PODPAY</h2>
+        <p class="text-xs sm:text-sm text-slate-400 mt-1">Geser harga makanan dan jarak pengantaran untuk melihat langsung pembagian Rupiah &amp; $POD secara transparan.</p>
+      </div>
+
+      <div class="grid sm:grid-cols-3 gap-4">
+        <div class="rounded-2xl bg-slate-950/70 border border-white/10 p-4 space-y-2">
+          <div class="flex justify-between text-xs">
+            <label for="sim-food" class="font-bold text-slate-300">Harga Makanan</label>
+            <span id="sim-food-lbl" class="font-extrabold text-emerald-400 tabular-nums">Rp50.000</span>
+          </div>
+          <input id="sim-food" type="range" min="10000" max="250000" step="5000" value="50000" class="w-full accent-emerald-400" />
+          <p class="text-[10px] text-slate-500">Minimal Rp10.000 · kelipatan Rp5.000</p>
+        </div>
+
+        <div class="rounded-2xl bg-slate-950/70 border border-white/10 p-4 space-y-2">
+          <div class="flex justify-between text-xs">
+            <label for="sim-dist" class="font-bold text-slate-300">Jarak Antar</label>
+            <span id="sim-dist-lbl" class="font-extrabold text-sky-400 tabular-nums">5,0 km</span>
+          </div>
+          <input id="sim-dist" type="range" min="0.5" max="15" step="0.5" value="5" class="w-full accent-sky-400" />
+          <p class="text-[10px] text-slate-500">Tarif: ≤2km Rp5rb · 2–4km Rp8rb · &gt;4km +Rp2rb/km</p>
+        </div>
+
+        <div class="rounded-2xl bg-slate-950/70 border border-white/10 p-4 space-y-2">
+          <label class="block text-xs font-bold text-slate-300">Mode &amp; Era Halving</label>
+          <div class="grid grid-cols-2 gap-1.5">
+            <button type="button" data-sim-mode="DELIVERY" class="sim-mode-btn py-1.5 rounded-xl text-[11px] font-extrabold bg-emerald-500 text-slate-950">🛵 Kurir</button>
+            <button type="button" data-sim-mode="PICKUP" class="sim-mode-btn py-1.5 rounded-xl text-[11px] font-bold bg-white/10 text-slate-300">🛍️ Walk-in</button>
+          </div>
+          <select id="sim-era" class="w-full rounded-xl bg-slate-900 border border-white/15 px-2.5 py-1.5 text-xs text-white">
+            <option value="1" selected>Era 1 — 100% Mint Rate (Blok 1–100)</option>
+            <option value="2">Era 2 — 50% Mint Rate (Blok 101–200)</option>
+            <option value="3">Era 3 — 25% Mint Rate (Blok 201–300)</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Hasil Simulasi 4 Kartu -->
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="rounded-2xl bg-emerald-500/10 border border-emerald-400/30 p-4">
+          <p class="text-[11px] font-bold text-emerald-300">🛍️ Konsumen</p>
+          <p id="out-cust-pod" class="text-2xl font-extrabold text-white mt-1 tabular-nums">27 POD</p>
+          <p id="out-cust-note" class="text-[11px] text-slate-300 mt-1">25 makanan + 2 ongkir</p>
+        </div>
+        <div class="rounded-2xl bg-sky-500/10 border border-sky-400/30 p-4">
+          <p class="text-[11px] font-bold text-sky-300">🛵 Kurir</p>
+          <p id="out-cour-pod" class="text-2xl font-extrabold text-white mt-1 tabular-nums">23 POD</p>
+          <p id="out-cour-note" class="text-[11px] text-slate-300 mt-1">+ Rp10.000 ongkir utuh</p>
+        </div>
+        <div class="rounded-2xl bg-indigo-500/10 border border-indigo-400/30 p-4">
+          <p class="text-[11px] font-bold text-indigo-300">🍜 Warung</p>
+          <p id="out-merch-pod" class="text-2xl font-extrabold text-white mt-1 tabular-nums">7 POD</p>
+          <p id="out-merch-note" class="text-[11px] text-slate-300 mt-1">Rp50.000 utuh (0% potongan)</p>
+        </div>
+        <div class="rounded-2xl bg-amber-500/10 border border-amber-400/30 p-4">
+          <p class="text-[11px] font-bold text-amber-300">🏛️ POD-Protocol</p>
+          <p id="out-proto-pod" class="text-2xl font-extrabold text-white mt-1 tabular-nums">2 POD</p>
+          <p id="out-proto-note" class="text-[11px] text-slate-300 mt-1">Kas ekosistem &amp; referral 2%</p>
+        </div>
+      </div>
+      <p id="out-summary-line" class="text-xs text-slate-400 text-center tabular-nums"></p>
+    </section>
+
+    <!-- 5. 5 PENGAMAN ANTI-TUYUL & ANTI-CURANG -->
+    <section class="rounded-3xl bg-[#111A2E] border border-white/10 p-6 space-y-4">
+      <div>
+        <span class="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">Bagian 3 · Keamanan Ekosistem</span>
+        <h2 class="text-xl font-extrabold text-white mt-1">5 Lapis Pengaman Anti-Tuyul &amp; Anti-Inflasi</h2>
+      </div>
+      <div class="grid sm:grid-cols-2 gap-3 text-xs">
+        <div class="rounded-2xl bg-slate-950/60 border border-white/10 p-4 space-y-1">
+          <p class="font-extrabold text-white">1. Kunci Dual Milestone (Anti-Dump)</p>
+          <p class="text-slate-300 leading-relaxed">Token baru lahir dalam status <strong>Terkunci</strong>. Konsumen terbuka setelah <strong>5x belanja &amp; total ≥ Rp100.000</strong> (atau 30 hari). Kurir terbuka setelah <strong>10x antar</strong> (atau 30 hari).</p>
+        </div>
+        <div class="rounded-2xl bg-slate-950/60 border border-white/10 p-4 space-y-1">
+          <p class="font-extrabold text-white">2. Batas Maksimal POD Jarak (Cap 10 km)</p>
+          <p class="text-slate-300 leading-relaxed">Bonus POD ongkir dibatasi maksimal <strong>Rp20.000 (~10 km)</strong> per order agar akun palsu tidak bisa menaruh pin lintas kota untuk memanen ribuan POD.</p>
+        </div>
+        <div class="rounded-2xl bg-slate-950/60 border border-white/10 p-4 space-y-1">
+          <p class="font-extrabold text-white">3. 2-Step Cryptographic Handshake</p>
+          <p class="text-slate-300 leading-relaxed">Kurir wajib masukkan <strong>4-digit PIN Ambil</strong> dari Warung (Handshake 1), lalu Pembeli wajib masukkan <strong>4-digit PIN Terima</strong> saat makanan sampai (Handshake 2). Gagal = 0 POD.</p>
+        </div>
+        <div class="rounded-2xl bg-slate-950/60 border border-white/10 p-4 space-y-1">
+          <p class="font-extrabold text-white">4. Kuota Harian Warung Gratis (Rp0)</p>
+          <p class="text-slate-300 leading-relaxed">Warung baru mulai dari kuota <strong>Rp300.000/hari</strong> (gratis tanpa deposit) dan naik ke Rp1jt–Rp3jt/hari lewat verifikasi warung asli &amp; reputasi pembeli unik.</p>
+        </div>
+        <div class="rounded-2xl bg-slate-950/60 border border-white/10 p-4 space-y-2 sm:col-span-2">
+          <p class="font-extrabold text-white">5. Tercatat Berantai + Token SPL $POD di Solana Devnet (Transparan Publik)</p>
+          <p class="text-slate-300 leading-relaxed">Setiap blok PoD di-hash berantai (SHA-256) dan dicatat langsung ke jaringan Solana sehingga siapa pun bisa mengaudit total suplai &amp; transaksi nyata kapan saja lewat <a href="/explorer" class="text-emerald-400 underline font-bold">PODPAY Scan</a>.</p>
+          {% if solana_token and solana_token.mint_address %}
+          <div class="rounded-xl bg-emerald-500/10 border border-emerald-400/30 p-3 flex flex-wrap items-center justify-between gap-2">
+            <div class="min-w-0">
+              <p class="text-[10px] font-extrabold uppercase text-emerald-300">Contract Address (CA) $POD · Solana Devnet · Freeze Revoked</p>
+              <p class="font-mono text-xs text-white break-all mt-0.5">{{ solana_token.mint_address }}</p>
+            </div>
+            <a href="{{ solana_token.solscan_token_url }}" target="_blank" rel="noopener" class="shrink-0 px-3 py-1.5 rounded-xl bg-emerald-500 text-slate-950 font-extrabold text-[11px]">Cek di Solscan ↗</a>
+          </div>
+          {% endif %}
+        </div>
+      </div>
+    </section>
+
+    <!-- Footer CTA -->
+    <div class="flex flex-wrap items-center justify-center gap-3 pt-2">
+      {% if current_user %}
+      <a href="{{ '/' + current_user.role }}" class="px-6 py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm transition">
+        Kembali ke Dashboard {{ current_user.role | capitalize }} →
+      </a>
+      {% else %}
+      <a href="/#masuk" class="px-6 py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm transition">
+        Gabung Ekosistem PODPAY Sekarang →
+      </a>
+      {% endif %}
+      <a href="/explorer" class="px-6 py-3 rounded-2xl bg-white/10 hover:bg-white/15 text-white font-bold text-sm transition">
+        Audit Transaksi di PODPAY Scan
+      </a>
+    </div>
+  </main>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var simMode = 'DELIVERY';
+  var foodInput = document.getElementById('sim-food');
+  var distInput = document.getElementById('sim-dist');
+  var eraSelect = document.getElementById('sim-era');
+
+  function idr(n) {
+    return 'Rp' + Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  }
+
+  function calcOngkir(km) {
+    if (simMode !== 'DELIVERY') return 0;
+    if (km <= 2.0) return 5000;
+    if (km <= 4.0) return 8000;
+    return 8000 + Math.ceil(km - 4.0) * 2000;
+  }
+
+  function updateSim() {
+    var food = parseInt(foodInput.value, 10) || 10000;
+    var dist = parseFloat(distInput.value) || 1.0;
+    var era = parseInt(eraSelect.value, 10) || 1;
+    var div = Math.pow(2, era - 1);
+
+    document.getElementById('sim-food-lbl').textContent = idr(food);
+    document.getElementById('sim-dist-lbl').textContent = dist.toFixed(1).replace('.', ',') + ' km';
+
+    var fee = calcOngkir(dist);
+    var foodTotal = Math.floor(Math.floor(food / 1000) / div);
+
+    var custFood = 0, courFood = 0, merchPod = 0, protoPod = 0;
+    if (simMode === 'DELIVERY') {
+      custFood = Math.floor((foodTotal * 50) / 100);
+      courFood = Math.floor((foodTotal * 30) / 100);
+      merchPod = Math.floor((foodTotal * 15) / 100);
+      protoPod = Math.floor((foodTotal * 5) / 100);
+      custFood += foodTotal - (custFood + courFood + merchPod + protoPod);
+    } else {
+      custFood = Math.floor((foodTotal * 65) / 100);
+      merchPod = Math.floor((foodTotal * 25) / 100);
+      protoPod = Math.floor((foodTotal * 10) / 100);
+      custFood += foodTotal - (custFood + merchPod + protoPod);
+    }
+
+    var cappedFee = Math.min(fee, 20000);
+    var feePod = simMode === 'DELIVERY' ? Math.floor(Math.floor(cappedFee / 1000) / div) : 0;
+    var courFeePod = Math.floor((feePod * 80) / 100);
+    var custFeePod = feePod - courFeePod;
+
+    var custTotal = custFood + custFeePod;
+    var courTotal = courFood + courFeePod;
+
+    document.getElementById('out-cust-pod').textContent = custTotal + ' POD';
+    document.getElementById('out-cust-note').textContent = simMode === 'DELIVERY'
+      ? (custFood + ' dari makanan + ' + custFeePod + ' dari ongkir')
+      : '65% porsi Walk-in / Ambil Sendiri';
+
+    document.getElementById('out-cour-pod').textContent = courTotal + ' POD';
+    document.getElementById('out-cour-note').textContent = simMode === 'DELIVERY'
+      ? (courFood + ' makanan + ' + courFeePod + ' jarak · +' + idr(fee) + ' cash')
+      : 'Tidak melibatkan kurir (Rp0 ongkir)';
+
+    document.getElementById('out-merch-pod').textContent = merchPod + ' POD';
+    document.getElementById('out-merch-note').textContent = idr(food) + ' utuh · kuota +' + idr(merchPod * 3000);
+
+    document.getElementById('out-proto-pod').textContent = protoPod + ' POD';
+    document.getElementById('out-proto-note').textContent = 'Sumber bonus referral 2% tanpa inflasi';
+
+    var grand = custTotal + courTotal + merchPod + protoPod;
+    var capNote = (simMode === 'DELIVERY' && fee > 20000) ? ' · POD ongkir dibatasi Cap Rp20.000 (10 km)' : '';
+    document.getElementById('out-summary-line').textContent =
+      'Total Ter-mint: ' + grand + ' POD (' + foodTotal + ' makanan + ' + feePod + ' ongkir) · Total Bayar Pembeli: ' + idr(food + fee) + capNote;
+  }
+
+  document.querySelectorAll('.sim-mode-btn').forEach(function (b) {
+    b.addEventListener('click', function () {
+      simMode = b.getAttribute('data-sim-mode');
+      document.querySelectorAll('.sim-mode-btn').forEach(function (x) {
+        var on = x === b;
+        x.className = 'sim-mode-btn py-1.5 rounded-xl text-[11px] ' + (on ? 'font-extrabold bg-emerald-500 text-slate-950' : 'font-bold bg-white/10 text-slate-300');
+      });
+      updateSim();
+    });
+  });
+
+  foodInput.addEventListener('input', updateSim);
+  distInput.addEventListener('input', updateSim);
+  eraSelect.addEventListener('change', updateSim);
+  updateSim();
+})();
+</script>
+{% endblock %}

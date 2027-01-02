@@ -624,6 +624,30 @@ Untuk menghindari stigma *scam* deposit di mata UMKM awam serta menjaga kepatuha
 - **Tahap 2 — Fase Komersial / Voucher Antar-Warung (Rencana Berikutnya):**
   - **Saldo Kredit Poin Prabayar** (ala Dompet Kredit Driver Grab, isi mulai Rp10.000–Rp25.000) dengan potongan biaya promosi kecil per transaksi sah sebagai *Cash-In Protocol Fee* (*Negative EV* anti-gestun) sekaligus kas penebusan voucher lintas warung.
 
+### 10.6 POD-Delivery V2.0 — Native Hyper-Local Food Delivery (Draft)
+
+Rancangan lengkap tersedia di `docs/DRAFT_POD_DELIVERY_V2.md`. Lahir dari evaluasi keterbatasan integrasi aplikasi pihak ketiga (GoFood/GrabFood/ShopeeFood tidak membuka API publik sehingga kasir harus input ulang manual), **POD-Delivery V2.0** memindahkan seluruh siklus pesan-antar langsung ke dalam ekosistem PODPAY (`platform = 'POD_DELIVERY'`) dengan prinsip **hanya menu vital & biaya API Rp0**:
+
+- **Registrasi Terkunci Lokasi (Peta Mini Leaflet/OpenStreetMap + GPS HP, Rp0):**
+  - **Merchant** saat daftar langsung mengisi Alamat/Patokan + Pin Peta Warung (`store_lat, store_lng`) + Nomor WA.
+  - **Customer** saat daftar langsung mengisi Alamat Rumah + Pin Peta Default (`default_lat, default_lng`) + Nomor WA — otomatis terisi saat Checkout (tetap bisa ganti titik jika sedang di luar rumah).
+  - **Courier** tidak perlu alamat tetap; cukup WA + opsional plat nomor.
+- **Navigasi Kurir 1-Klik (Tanpa Minta Sharelok):**
+  - Karena titik GPS Warung & Pembeli sudah tersimpan sejak awal, layar **Antaran Aktif** kurir langsung menyediakan tombol **Navigasi Google Maps (Jalur Motor)** gratis (`travelmode=motorcycle`) untuk Tahap Jemput (ke Warung) & Tahap Antar (ke Pembeli), ditambah tombol **WA** cadangan saja.
+- **Ekonomi Adil (0% Komisi Warung & 0% Potongan Ongkir Kurir):**
+  - Harga makanan = harga asli warung (tanpa markup 20–30%).
+  - Ongkir dihitung otomatis di server dari koordinat GPS (`Haversine × 1,3`): **0–2 km = Rp5.000**, **2–4 km = Rp8.000**, **>4 km = Rp8.000 + Rp2.000/km** (**100% masuk kurir**), atau **Rp0** untuk *Ambil Sendiri (Pick-up)*.
+  - Pembayaran tahap V2.0: **COD Tunai** atau **QRIS/Transfer langsung ke warung** (tanpa escrow/payment gateway dulu).
+- **Menu Vital per Peran:**
+  - **Customer (4 menu):** Pesan (Daftar Warung & Keranjang) · Pesanan Saya · Scan QR · Dompet POD.
+  - **Merchant (4 menu):** Order Masuk (Buka/Tutup + Terima/Siap) · Menu Warung · Kasir Walk-in · Saldo & Level.
+  - **Courier (3 menu):** Bursa Order (Online/Offline + Ambil Order) · Antaran Aktif (Jemput → Antar) · Pendapatan & POD.
+- **Integrasi Otomatis ke Proof-of-Delivery & Keadilan Jarak Kurir:** Order diterima warung → kurir ambil dengan **Handshake 1 (4-digit PIN Ambil)** di warung → pembeli terima dengan **Handshake 2 (4-digit PIN Terima)** → `CONFIRMED_MINTED` ke Solana Devnet (`platform = 'PODPAY_DELIVERY'`) dengan dua komponen mint anti-inflasi (1 POD per Rp1.000, tunduk pada Halving & Hard Cap 100 juta):
+  1. **POD Harga Makanan (4-Way Split):** 50% Pembeli · 30% Kurir · 15% Warung · 5% Kas Protokol (atau 3-Way Split 65/25/10 untuk *Ambil Sendiri*).
+  2. **POD Ongkir Jarak (80/20 dengan Cap Anti-Tuyul 10 km / Rp20.000):** 80% Kurir · 20% Konsumen agar kurir jarak jauh tetap adil meskipun nominal makanan kecil.
+- **Buku Saku / Paper Ramah Awam (`/paper`):** Halaman edukasi publik **"Cara Kerja & Bagi Hasil Adil PODPAY"** lengkap dengan status Halving live & Kalkulator Simulasi Bagi Hasil interaktif, tertaut dari beranda dan seluruh dashboard peran.
+- **Eksekusi Bertahap:** Fase 1 (DB + Lokasi saat Register + Menu Warung + Pesan/Checkout) → Fase 2 (Order Masuk + Bursa Kurir + Navigasi Maps) → Fase 3 (Handshake 1 & 2 Otomatis → Mint `$POD` + bersihkan UI integrasi GoFood/Grab/Shopee lama).
+
 ## 11. Menjalankan & Menguji
 
 ```powershell

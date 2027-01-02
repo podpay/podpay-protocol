@@ -1,0 +1,13 @@
+{
+  "name": "PODPAY",
+  "symbol": "POD",
+  "description": "PODPAY (Proof-of-Delivery Value System) — Token utilitas & loyalitas yang hanya lahir dari transaksi nyata Merchant x Courier x Customer. 0% Pre-mine, Hard Cap 100.000.000 POD, Freeze Authority Revoked.",
+  "image": "https://podpay.id/static/icon-512.png",
+  "external_url": "https://podpay.id",
+  "attributes": [
+    { "trait_type": "Network", "value": "Solana Devnet" },
+    { "trait_type": "Hard Cap", "value": "100,000,000 POD" },
+    { "trait_type": "Pre-mine", "value": "0%" },
+    { "trait_type": "Freeze Authority", "value": "Revoked" }
+  ]
+}

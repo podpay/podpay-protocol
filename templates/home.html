@@ -1,5 +1,8 @@
 {% extends "base.html" %}
 {% block title %}PODPAY — Pintu Masuk Terpadu{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+{% endblock %}
 
 {% block content %}
 {% include "_header.html" %}
@@ -36,6 +39,7 @@
     </p>
     <div class="flex flex-wrap gap-2 mt-5">
       <a href="#masuk" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-5 py-3 rounded-xl">Masuk / Daftar</a>
+      <a href="/paper" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-5 py-3 rounded-xl">📘 Cara Kerja &amp; Bagi Hasil Adil</a>
       <a href="/explorer" class="bg-slate-900 hover:bg-slate-700 text-white font-bold px-5 py-3 rounded-xl">Lihat PODPAY Scan (publik, tanpa login) →</a>
     </div>
     <!-- Statistik live -->
@@ -212,9 +216,10 @@
         <div>
           <label for="role" class="block text-sm font-medium mb-1">Peran</label>
           <select id="role" name="role" required class="w-full border border-slate-300 rounded-xl px-3 py-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500">
-            <option value="merchant" {% if form.role == 'merchant' %}selected{% endif %}>Merchant (Toko)</option>
-            <option value="courier" {% if form.role == 'courier' %}selected{% endif %}>Courier (Kurir)</option>
-            <option value="customer" {% if form.role == 'customer' %}selected{% endif %}>Customer (Konsumen)</option>
+            {% set pre_role = form.role or ('courier' if '/courier' in (next_url or '') else ('customer' if '/customer' in (next_url or '') else 'merchant')) %}
+            <option value="merchant" {% if pre_role == 'merchant' %}selected{% endif %}>Merchant (Toko)</option>
+            <option value="courier" {% if pre_role == 'courier' %}selected{% endif %}>Courier (Kurir)</option>
+            <option value="customer" {% if pre_role == 'customer' %}selected{% endif %}>Customer (Konsumen)</option>
           </select>
         </div>
         <div id="shop-field">
@@ -229,6 +234,33 @@
           </div>
           <p class="text-[11px] text-slate-400 mt-1">Wajib. Minimal 6 karakter. Setelah daftar, simpan <strong>Kode Pemulihan</strong> untuk berjaga-jaga jika lupa.</p>
         </div>
+        <!-- Lokasi Peta & Alamat (khusus Merchant & Customer untuk POD-Delivery V2.0) -->
+        <div id="location-picker-box" class="sm:col-span-2 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p id="loc-box-title" class="text-sm font-bold text-slate-800">📍 Lokasi &amp; Titik Peta Warung (POD-Delivery)</p>
+              <p class="text-[11px] text-slate-500">Kurir langsung navigasi Google Maps ke titik ini tanpa perlu minta sharelok.</p>
+            </div>
+            <button type="button" id="reg-gps-btn" class="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-3.5 py-2 rounded-xl shadow-xs transition">
+              📍 Ambil Lokasi GPS Saya
+            </button>
+          </div>
+          <div class="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label for="reg-address" class="block text-xs font-semibold text-slate-700 mb-1">Alamat &amp; Patokan</label>
+              <input id="reg-address" name="address" value="{{ form.address or '' }}" placeholder="mis. Jl. Melati No. 12, sebelah Indomaret" class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            </div>
+            <div>
+              <label for="reg-wa" class="block text-xs font-semibold text-slate-700 mb-1">No. WhatsApp <span class="text-slate-400 font-normal">(cadangan kurir)</span></label>
+              <input id="reg-wa" name="whatsapp_number" value="{{ form.whatsapp_number or '' }}" placeholder="mis. 081234567890" class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            </div>
+          </div>
+          <input type="hidden" id="reg-lat" name="lat" value="{{ form.lat or '' }}" />
+          <input type="hidden" id="reg-lng" name="lng" value="{{ form.lng or '' }}" />
+          <div id="reg-map" class="w-full h-48 rounded-xl border border-slate-300 overflow-hidden bg-slate-200 z-0"></div>
+          <p id="reg-coord-status" class="text-[11px] text-slate-500">Klik peta atau geser pin biru agar pas di depan lokasi Anda.</p>
+        </div>
+
         <div class="sm:col-span-2">
           <label for="referral_code" class="block text-sm font-medium mb-1">Kode Referral <span class="text-slate-400 font-normal">(opsional, handle pengajak mis. @tokodemo)</span></label>
           <input id="referral_code" name="referral_code" value="{{ form.referral_code or ref_code or '' }}" placeholder="mis. @tokodemo atau @kurir_andi" class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
@@ -251,16 +283,76 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script>
 (function () {
   var buttons = document.querySelectorAll("[data-tab-btn]");
   var panels = document.querySelectorAll("[data-tab-panel]");
+  var regMap = null;
+  var regMarker = null;
+
+  function initRegMap() {
+    if (regMap || typeof L === "undefined") return;
+    var el = document.getElementById("reg-map");
+    if (!el) return;
+    var startLat = parseFloat(document.getElementById("reg-lat").value) || -6.2088;
+    var startLng = parseFloat(document.getElementById("reg-lng").value) || 106.8456;
+    regMap = L.map(el).setView([startLat, startLng], 14);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: "&copy; OpenStreetMap"
+    }).addTo(regMap);
+    regMarker = L.marker([startLat, startLng], { draggable: true }).addTo(regMap);
+    function setPin(lat, lng, label) {
+      document.getElementById("reg-lat").value = lat.toFixed(6);
+      document.getElementById("reg-lng").value = lng.toFixed(6);
+      regMarker.setLatLng([lat, lng]);
+      var st = document.getElementById("reg-coord-status");
+      if (st) st.textContent = (label || "Titik terkunci:") + " " + lat.toFixed(5) + ", " + lng.toFixed(5);
+    }
+    regMarker.on("dragend", function () {
+      var p = regMarker.getLatLng();
+      setPin(p.lat, p.lng, "Pin digeser ke:");
+    });
+    regMap.on("click", function (e) {
+      setPin(e.latlng.lat, e.latlng.lng, "Titik dipilih:");
+    });
+    var gpsBtn = document.getElementById("reg-gps-btn");
+    if (gpsBtn) {
+      gpsBtn.addEventListener("click", function () {
+        if (!navigator.geolocation) {
+          alert("Browser tidak mendukung GPS. Klik langsung di peta untuk menandai lokasi.");
+          return;
+        }
+        gpsBtn.textContent = "⏳ Mengambil GPS…";
+        navigator.geolocation.getCurrentPosition(
+          function (pos) {
+            gpsBtn.textContent = "📍 GPS Terkunci ✓";
+            setPin(pos.coords.latitude, pos.coords.longitude, "GPS terkunci:");
+            regMap.flyTo([pos.coords.latitude, pos.coords.longitude], 16);
+          },
+          function () {
+            gpsBtn.textContent = "📍 Ambil Lokasi GPS Saya";
+            alert("Izin GPS ditolak/gagal. Silakan klik atau geser pin di peta secara manual.");
+          },
+          { enableHighAccuracy: true, timeout: 8000 }
+        );
+      });
+    }
+  }
+
   function activate(tab) {
     buttons.forEach(function (b) {
       var on = b.getAttribute("data-tab-btn") === tab;
       b.className = "tab-btn px-4 py-2 rounded-full font-bold text-sm " + (on ? "bg-slate-900 text-white" : "bg-slate-100");
     });
     panels.forEach(function (p) { p.classList.toggle("hidden", p.getAttribute("data-tab-panel") !== tab); });
+    if (tab === "daftar") {
+      setTimeout(function () {
+        initRegMap();
+        if (regMap) regMap.invalidateSize();
+      }, 100);
+    }
   }
   buttons.forEach(function (b) { b.addEventListener("click", function () { activate(b.getAttribute("data-tab-btn")); }); });
   var initial = "{{ active_tab or 'masuk' }}";
@@ -269,10 +361,22 @@
   var roleSel = document.getElementById("role");
   var shopField = document.getElementById("shop-field");
   var shopInput = document.getElementById("shop_name");
+  var locBox = document.getElementById("location-picker-box");
+  var locTitle = document.getElementById("loc-box-title");
   function syncShop() {
-    var isMerchant = roleSel && roleSel.value === "merchant";
+    var r = roleSel ? roleSel.value : "merchant";
+    var isMerchant = r === "merchant";
     if (shopField) shopField.classList.toggle("hidden", !isMerchant);
     if (shopInput) { if (isMerchant) shopInput.setAttribute("required", ""); else shopInput.removeAttribute("required"); }
+    if (locBox) {
+      locBox.classList.toggle("hidden", r === "courier");
+      if (locTitle) {
+        locTitle.textContent = isMerchant
+          ? "📍 Lokasi & Titik Peta Warung (POD-Delivery)"
+          : "📍 Alamat Rumah & Titik Peta Pengantaran (POD-Delivery)";
+      }
+      if (r !== "courier" && regMap) setTimeout(function () { regMap.invalidateSize(); }, 80);
+    }
   }
   if (roleSel) { roleSel.addEventListener("change", syncShop); syncShop(); }
 

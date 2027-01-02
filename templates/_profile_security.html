@@ -1,0 +1,99 @@
+{% if current_user %}
+<!-- Menu Profil Pribadi, Rekening Tujuan & Keamanan HP Hilang (Semua 3 Peran) -->
+<div id="profil-keamanan-card" class="rounded-3xl bg-[#111A2E] border border-white/10 p-4 space-y-3">
+  <div class="flex items-center justify-between">
+    <div>
+      <p class="text-[10px] font-extrabold uppercase tracking-wider text-sky-400">👤 Profil &amp; Keamanan Akun</p>
+      <h2 class="text-sm font-extrabold text-white mt-0.5">Data Diri, Rekening &amp; Anti-HP Hilang</h2>
+    </div>
+    <span class="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-bold text-slate-300">@{{ current_user.handle }}</span>
+  </div>
+
+  <!-- 1. Ubah Data Diri & Rekening Tujuan -->
+  <details class="group rounded-2xl bg-slate-950/65 border border-white/10 overflow-hidden">
+    <summary class="cursor-pointer list-none px-3.5 py-3 flex items-center justify-between text-xs font-bold text-white select-none">
+      <span>✏️ Edit Profil, Alamat &amp; Rekening (DANA / GoPay / Bank)</span>
+      <span class="text-slate-400 group-open:rotate-180 transition-transform">▾</span>
+    </summary>
+    <form method="post" action="/account/profile" class="px-3.5 pb-4 pt-2 border-t border-white/10 space-y-2.5 text-xs">
+      <div>
+        <label class="block text-[11px] font-bold text-slate-400 mb-1">Nama Lengkap</label>
+        <input name="full_name" required value="{{ current_user.name or '' }}" class="w-full rounded-xl bg-slate-900 border border-white/15 px-3 py-2 text-white" />
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[11px] font-bold text-slate-400 mb-1">No. WhatsApp Aktif</label>
+          <input name="whatsapp_number" value="{{ current_user.whatsapp_number or '' }}" placeholder="0812..." class="w-full rounded-xl bg-slate-900 border border-white/15 px-3 py-2 text-white" />
+        </div>
+        <div>
+          <label class="block text-[11px] font-bold text-slate-400 mb-1">E-Wallet / Bank Tujuan</label>
+          <select name="payout_provider" class="w-full rounded-xl bg-slate-900 border border-white/15 px-2.5 py-2 text-white">
+            <option value="">-- Pilih --</option>
+            {% for p in payout_providers %}
+            <option value="{{ p }}" {% if current_user.payout_provider == p %}selected{% endif %}>{{ p }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[11px] font-bold text-slate-400 mb-1">No. Rekening / No. HP E-Wallet</label>
+          <input name="payout_account" value="{{ current_user.payout_account or '' }}" placeholder="0812... / No. Rek" class="w-full rounded-xl bg-slate-900 border border-white/15 px-3 py-2 text-white font-mono" />
+        </div>
+        <div>
+          <label class="block text-[11px] font-bold text-slate-400 mb-1">Nama Pemilik Rekening</label>
+          <input name="payout_holder" value="{{ current_user.payout_holder or '' }}" placeholder="a.n. Nama Anda" class="w-full rounded-xl bg-slate-900 border border-white/15 px-3 py-2 text-white" />
+        </div>
+      </div>
+      <div>
+        <label class="block text-[11px] font-bold text-slate-400 mb-1">Alamat Default / Domisili</label>
+        <input name="default_address" value="{{ current_user.default_address or '' }}" placeholder="Alamat lengkap &amp; patokan" class="w-full rounded-xl bg-slate-900 border border-white/15 px-3 py-2 text-white" />
+      </div>
+      <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs transition">
+        Simpan Profil &amp; Rekening
+      </button>
+    </form>
+  </details>
+
+  <!-- 2. Ganti Password / PIN Login -->
+  <details class="group rounded-2xl bg-slate-950/65 border border-white/10 overflow-hidden">
+    <summary class="cursor-pointer list-none px-3.5 py-3 flex items-center justify-between text-xs font-bold text-white select-none">
+      <span>🔑 Ganti Password / PIN Login</span>
+      <span class="text-slate-400 group-open:rotate-180 transition-transform">▾</span>
+    </summary>
+    <form method="post" action="/account/password" class="px-3.5 pb-4 pt-2 border-t border-white/10 space-y-2.5 text-xs">
+      <div>
+        <label class="block text-[11px] font-bold text-slate-400 mb-1">Password / PIN Lama</label>
+        <input name="current_password" type="password" required autocomplete="current-password" class="w-full rounded-xl bg-slate-900 border border-white/15 px-3 py-2 text-white" />
+      </div>
+      <div>
+        <label class="block text-[11px] font-bold text-slate-400 mb-1">Password / PIN Baru (min. 6 karakter)</label>
+        <input name="new_password" type="password" required minlength="6" autocomplete="new-password" class="w-full rounded-xl bg-slate-900 border border-white/15 px-3 py-2 text-white" />
+      </div>
+      <button type="submit" class="w-full py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs transition">
+        Perbarui Password / PIN
+      </button>
+    </form>
+  </details>
+
+  <!-- 3. Keamanan HP Hilang (Buat Ulang Kode Pemulihan) -->
+  <details class="group rounded-2xl bg-slate-950/65 border border-amber-400/25 overflow-hidden">
+    <summary class="cursor-pointer list-none px-3.5 py-3 flex items-center justify-between text-xs font-bold text-amber-200 select-none">
+      <span>🛡️ Keamanan HP Hilang · Buat Kode Pemulihan Baru</span>
+      <span class="text-amber-300 group-open:rotate-180 transition-transform">▾</span>
+    </summary>
+    <form method="post" action="/account/recovery-code" class="px-3.5 pb-4 pt-2 border-t border-white/10 space-y-2.5 text-xs">
+      <p class="text-[11px] text-slate-300 leading-relaxed">
+        Jika HP hilang atau lupa catatan lama, buat <strong>Kode Pemulihan baru</strong> sekarang (kode lama otomatis hangus). Simpan di WhatsApp pribadi atau catatan aman agar akun, saldo Rupiah &amp; wallet $POD bisa dipulihkan di HP baru lewat <a href="/forgot-password" class="text-amber-300 underline">Lupa Password</a>.
+      </p>
+      <div>
+        <label class="block text-[11px] font-bold text-slate-400 mb-1">Konfirmasi Password / PIN Saat Ini</label>
+        <input name="current_password" type="password" required autocomplete="current-password" class="w-full rounded-xl bg-slate-900 border border-white/15 px-3 py-2 text-white" />
+      </div>
+      <button type="submit" class="w-full py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs transition">
+        Buat Kode Pemulihan Baru (1× Tampil)
+      </button>
+    </form>
+  </details>
+</div>
+{% endif %}

@@ -1,819 +1,719 @@
 {% extends "base.html" %}
-{% block title %}Ruang Kerja Toko — PODPAY{% endblock %}
+{% block title %}{{ merchant.nama_toko }} · PODPAY Warung{% endblock %}
+
+{% block head %}
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+<style>
+  body {
+    font-family: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, sans-serif;
+    background: #060913;
+    color: #f8fafc;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .tabular-nums { font-variant-numeric: tabular-nums; }
+</style>
+{% endblock %}
+
+{% block body_class %}bg-[#060913] min-h-screen text-slate-100 antialiased selection:bg-indigo-500/30{% endblock %}
 
 {% block content %}
-{% include "_header.html" %}
+{% set is_store_open = (merchant.is_open if merchant.is_open is defined and merchant.is_open is not none else 1) %}
+{% set active_delivery_cnt = delivery_orders | selectattr('status', 'in', ['PENDING_MERCHANT', 'PREPARING', 'READY_FOR_PICKUP']) | list | length %}
 
-<main class="max-w-5xl mx-auto px-4 py-5 space-y-5">
-  {% if error %}
-  <div class="bg-red-50 border border-red-200 text-red-800 rounded-xl px-4 py-3 text-sm" role="alert">{{ error }}</div>
-  {% endif %}
-  {% if success %}
-  <div class="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-4 py-3 text-sm" role="status">{{ success }}</div>
-  {% endif %}
-  {% include "_recovery_banner.html" %}
+<div class="min-h-screen w-full max-w-md mx-auto bg-[#090F1E] sm:border-x sm:border-white/10 sm:shadow-[0_0_80px_rgba(0,0,0,0.75)] flex flex-col relative pb-24">
 
-  <!-- Ringkasan Toko, Level Aktif & Kuota Harian (Ringkas) -->
-  <section class="bg-white rounded-2xl shadow-sm p-5">
-    <div class="flex flex-wrap items-center gap-2.5">
-      <div>
-        <div class="flex flex-wrap items-center gap-2">
-          <h2 class="font-extrabold text-lg">{{ merchant.nama_toko }}</h2>
-          <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-700">{{ merchant.partner_level.label }} · Aktif</span>
-          {% if merchant.store_verified %}<span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">✓ Terverifikasi</span>{% endif %}
+  <!-- Top Native App Bar (GrabMerchant / GoBiz / Wolt Merchant Hybrid) -->
+  <header class="sticky top-0 z-30 bg-[#090F1E]/90 backdrop-blur-xl border-b border-white/10 px-4 py-3">
+    <div class="flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <a href="/" class="w-9 h-9 rounded-xl bg-white/5 border border-white/10 p-1 flex items-center justify-center shrink-0">
+          <img src="/static/favicon-192x192.png" alt="PODPAY" class="w-full h-full object-contain" />
+        </a>
+        <div class="min-w-0">
+          <h1 class="font-extrabold text-sm tracking-tight text-white leading-none truncate">{{ merchant.nama_toko }}</h1>
+          <span class="sr-only">Ruang Kerja Toko</span>
+          <p class="text-[11px] text-slate-400 truncate mt-0.5">@{{ current_user.handle }} · Warung · 0% Komisi</p>
         </div>
-        {% if merchant_user %}<p class="text-xs text-slate-500 mt-0.5">@{{ merchant_user.handle }} · {{ merchant_user.name }}</p>{% endif %}
       </div>
-      <a href="/merchant/level" class="ml-auto inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-bold px-4 py-2.5 rounded-xl whitespace-nowrap transition">
-        {% if merchant.partner_level.level < 3 %}Naik Level &amp; Kuota Gratis →{% else %}Detail Level Mitra →{% endif %}
+
+      <div class="flex items-center gap-2 shrink-0">
+        <button type="button" data-switch-tab="saldo" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-indigo-500/15 border border-indigo-400/30 text-indigo-200 text-xs font-extrabold tabular-nums">
+          <span class="w-1.5 h-1.5 rounded-full bg-indigo-400"></span>
+          {{ merchant_balance.grand_total_minted if merchant_balance else 0 }} POD
+        </button>
+
+        <button type="button" id="store-open-toggle" data-open="{{ '1' if is_store_open else '0' }}"
+                class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold transition {% if is_store_open %}bg-emerald-500 text-slate-950 shadow-[0_0_18px_rgba(16,185,129,0.4)]{% else %}bg-slate-800 border border-white/15 text-slate-300{% endif %}">
+          <span id="store-open-dot" class="w-2 h-2 rounded-full {% if is_store_open %}bg-slate-950 animate-pulse{% else %}bg-slate-500{% endif %}"></span>
+          <span id="store-open-label">{{ 'BUKA' if is_store_open else 'TUTUP' }}</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Inline Alerts & Recovery Banner -->
+  <div class="px-4 pt-3 space-y-2 empty:hidden">
+    {% if error %}
+    <div class="bg-red-500/15 border border-red-500/40 text-red-200 rounded-2xl px-4 py-3 text-xs font-medium" role="alert">{{ error }}</div>
+    {% endif %}
+    {% if success %}
+    <div class="bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 rounded-2xl px-4 py-3 text-xs font-medium" role="status">{{ success }}</div>
+    {% endif %}
+    {% include "_recovery_banner.html" %}
+  </div>
+
+  <!-- =====================================================================
+       TAB 1: ORDER MASUK POD-DELIVERY (Layar Utama Warung)
+       ===================================================================== -->
+  <section id="tab-order" data-tab-panel="order" class="flex-1 px-4 pt-4 pb-6 space-y-4">
+
+    <!-- Quick Store Summary Strip -->
+    <div class="grid grid-cols-3 gap-2">
+      <div class="rounded-2xl bg-[#111A2E] border border-white/10 px-3 py-2.5">
+        <p class="text-[10px] uppercase tracking-wider text-slate-400">Komisi Warung</p>
+        <p class="text-sm font-extrabold text-emerald-400 mt-0.5">0% Gratis</p>
+      </div>
+      <div class="rounded-2xl bg-[#111A2E] border border-white/10 px-3 py-2.5">
+        <p class="text-[10px] uppercase tracking-wider text-slate-400">Order Aktif</p>
+        <p id="merchant-active-order-cnt" class="text-sm font-extrabold text-amber-300 mt-0.5 tabular-nums">{{ active_delivery_cnt }} Order</p>
+      </div>
+      <div class="rounded-2xl bg-[#111A2E] border border-white/10 px-3 py-2.5">
+        <p class="text-[10px] uppercase tracking-wider text-slate-400">Menu Aktif</p>
+        <p class="text-sm font-extrabold text-white mt-0.5 tabular-nums">{{ menu_items | selectattr('is_available') | list | length }} Menu</p>
+      </div>
+    </div>
+
+    {% if not menu_items %}
+    <div class="rounded-3xl bg-gradient-to-br from-indigo-600/25 to-emerald-600/15 border border-indigo-400/35 p-4 space-y-2.5">
+      <p class="text-sm font-extrabold text-white">👋 Mulai Jualan di POD-Delivery (0% Komisi!)</p>
+      <p class="text-xs text-slate-300 leading-relaxed">Tambahkan minimal <strong>1 menu warung</strong> + pastikan titik lokasi warung terisi agar pembeli langsung bisa memesan dari HP mereka.</p>
+      <button type="button" data-switch-tab="menu" class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs transition">
+        🍽️ Tambah Menu Warung Sekarang →
+      </button>
+    </div>
+    {% endif %}
+
+    <!-- Daftar Order Masuk POD-Delivery -->
+    <div class="flex items-center justify-between gap-2">
+      <h2 class="text-sm font-extrabold text-white">📥 Pesanan POD-Delivery</h2>
+      <div class="flex items-center gap-1.5">
+        <button type="button" id="sound-toggle-btn" class="px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/15 border border-white/10 text-[11px] font-bold text-emerald-300">🔔 Suara ON</button>
+        <button type="button" id="sound-test-btn" class="px-2 py-1 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 text-[11px] font-semibold text-slate-300">Tes</button>
+      </div>
+    </div>
+
+    {% if delivery_orders %}
+    <div class="space-y-3">
+      {% for o in delivery_orders %}
+      <div class="rounded-3xl bg-[#111A2E] border {% if o.status == 'PENDING_MERCHANT' %}border-amber-400/60 shadow-[0_0_25px_rgba(251,191,36,0.12)]{% elif o.status in ('PREPARING','READY_FOR_PICKUP') %}border-emerald-400/40{% else %}border-white/10 opacity-85{% endif %} p-4 space-y-3">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="font-extrabold text-sm text-white">{{ o.order_code }}</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold {% if o.status == 'PENDING_MERCHANT' %}bg-amber-400 text-slate-950 animate-pulse{% elif o.status == 'PREPARING' %}bg-sky-500/20 text-sky-300{% elif o.status == 'READY_FOR_PICKUP' %}bg-emerald-500/20 text-emerald-300{% elif o.status == 'ON_DELIVERY' %}bg-indigo-500/20 text-indigo-300{% elif o.status == 'COMPLETED' %}bg-emerald-600/30 text-emerald-200{% else %}bg-red-500/20 text-red-300{% endif %}">
+                {% if o.status == 'PENDING_MERCHANT' %}ORDER BARU{% elif o.status == 'PREPARING' %}DIMASAK{% elif o.status == 'READY_FOR_PICKUP' %}SIAP DIAMBIL{% elif o.status == 'ON_DELIVERY' %}DIANTAR KURIR{% elif o.status == 'COMPLETED' %}SELESAI{% else %}BATAL{% endif %}
+              </span>
+            </div>
+            <p class="text-[11px] text-slate-400 mt-1">
+              {{ o.customer_name }} (@{{ o.customer_handle }}) · {{ '🛵 Antar Kurir' if o.fulfillment_type == 'DELIVERY' else '🛍️ Ambil Sendiri' }} · {{ '💵 COD' if o.payment_method == 'COD' else '📱 QRIS Warung' }}
+            </p>
+          </div>
+          <span class="text-base font-extrabold text-emerald-400 tabular-nums shrink-0">Rp{{ o.subtotal_idr | idr }}</span>
+        </div>
+
+        <!-- Daftar Item -->
+        <div class="rounded-2xl bg-slate-950/60 border border-white/10 p-3 space-y-1 text-xs">
+          {% for it in o['items'] %}
+          <div class="flex justify-between gap-2">
+            <span class="text-slate-200 font-medium">{{ it.qty }}× {{ it.item_name }}</span>
+            <span class="text-slate-400 tabular-nums">Rp{{ it.line_total_idr | idr }}</span>
+          </div>
+          {% endfor %}
+          {% if o.delivery_notes %}
+          <p class="text-[11px] text-amber-300 pt-1.5 border-t border-white/10">📝 Catatan: {{ o.delivery_notes }}</p>
+          {% endif %}
+        </div>
+
+        <!-- Info Kurir, PIN & QR Barcode Handshake (Logo B&W gaya WhatsApp seperti V1) -->
+        {% if o.status in ('PREPARING', 'READY_FOR_PICKUP') %}
+        <div class="rounded-2xl bg-indigo-500/15 border border-indigo-400/35 p-3.5 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              {% if o.fulfillment_type == 'DELIVERY' %}
+              <p class="text-[10px] font-bold uppercase tracking-wider text-indigo-300">QR &amp; PIN Ambil Kurir (Handshake 1)</p>
+              <p class="text-xs text-slate-300 mt-0.5">{% if o.courier_name %}Kurir: <strong>{{ o.courier_name }}</strong>{% else %}Tunjukkan QR / PIN ke kurir saat ambil.{% endif %}</p>
+              {% else %}
+              <p class="text-[10px] font-bold uppercase tracking-wider text-indigo-300">QR &amp; PIN Terima Pembeli (Handshake 2)</p>
+              <p class="text-xs text-slate-300 mt-0.5">Pembeli cukup scan QR ini atau ketik PIN.</p>
+              {% endif %}
+            </div>
+            <span class="text-2xl font-extrabold font-mono tracking-widest text-white bg-slate-950/80 px-3 py-1.5 rounded-xl border border-indigo-400/40 shrink-0">
+              {{ o.pickup_pin if o.fulfillment_type == 'DELIVERY' else o.delivery_pin }}
+            </span>
+          </div>
+          <div class="flex flex-col items-center bg-white rounded-2xl p-3 shadow-inner">
+            <div class="pod-delivery-qr inline-block"
+                 data-qr-url="{% if o.fulfillment_type == 'DELIVERY' %}https://podpay.id/delivery-scan/pickup/{{ o.id }}?pin={{ o.pickup_pin }}{% else %}https://podpay.id/delivery-scan/confirm/{{ o.id }}?pin={{ o.delivery_pin }}{% endif %}"></div>
+            <p class="text-[10px] font-bold text-slate-600 mt-2">
+              {{ '📷 Scan oleh Kurir (Handshake 1)' if o.fulfillment_type == 'DELIVERY' else '📷 Scan oleh Pembeli (Handshake 2 · Klaim $POD)' }} · {{ o.order_code }}
+            </p>
+          </div>
+        </div>
+        {% endif %}
+
+        <!-- Action Buttons -->
+        <div class="flex flex-wrap items-center gap-2 pt-0.5">
+          {% if o.status == 'PENDING_MERCHANT' %}
+          <form method="post" action="/merchant/delivery-orders/{{ o.id }}/accept" class="flex-1">
+            <button type="submit" class="w-full py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs transition active:scale-95">✅ Terima &amp; Masak</button>
+          </form>
+          <form method="post" action="/merchant/delivery-orders/{{ o.id }}/reject">
+            <button type="submit" class="px-4 py-3 rounded-2xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 font-bold text-xs transition">Tolak</button>
+          </form>
+          {% elif o.status == 'PREPARING' %}
+          <form method="post" action="/merchant/delivery-orders/{{ o.id }}/ready" class="flex-1">
+            <button type="submit" class="w-full py-3 rounded-2xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs transition active:scale-95">🍽️ Tandai Siap Diambil</button>
+          </form>
+          {% endif %}
+          {% if o.customer_wa %}
+          <a href="https://wa.me/{{ o.customer_wa }}?text=Halo%20{{ o.customer_name | urlencode }}%2C%20ini%20dari%20{{ merchant.nama_toko | urlencode }}%20terkait%20pesanan%20{{ o.order_code }}." target="_blank" rel="noopener"
+             class="px-3.5 py-3 rounded-2xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs transition">💬 WA</a>
+          {% endif %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="rounded-3xl bg-[#111A2E] border border-dashed border-white/15 p-8 text-center space-y-2">
+      <p class="text-2xl">🍲</p>
+      <p class="text-sm font-bold text-white">Belum Ada Order POD-Delivery</p>
+      <p class="text-xs text-slate-400">Saat pembeli memesan dari menu warungmu, notifikasi &amp; suara Coin-Bell otomatis berbunyi di sini.</p>
+    </div>
+    {% endif %}
+  </section>
+
+  <!-- =====================================================================
+       TAB 2: MENU WARUNG & LOKASI PETA
+       ===================================================================== -->
+  <section id="tab-menu" data-tab-panel="menu" class="hidden flex-1 px-4 pt-4 pb-6 space-y-4">
+
+    <!-- Tambah Menu Baru -->
+    <div class="rounded-3xl bg-[#111A2E] border border-white/10 p-4 space-y-3">
+      <h2 class="text-sm font-extrabold text-white">➕ Tambah Menu Warung</h2>
+      <form method="post" action="/merchant/menu/add" class="space-y-2.5">
+        <div>
+          <label class="block text-[11px] font-bold text-slate-400 mb-1">Nama Makanan / Minuman</label>
+          <input name="name" required placeholder="mis. Nasi Ayam Bakar Madu" class="w-full rounded-xl bg-slate-950/80 border border-white/15 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-400" />
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-[11px] font-bold text-slate-400 mb-1">Harga Warung (Rp)</label>
+            <input name="price_idr" type="number" min="1000" step="500" required placeholder="20000" class="w-full rounded-xl bg-slate-950/80 border border-white/15 px-3.5 py-2.5 text-sm text-white tabular-nums placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-400" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold text-slate-400 mb-1">Catatan (opsional)</label>
+            <input name="description" placeholder="Sambal + lalapan" class="w-full rounded-xl bg-slate-950/80 border border-white/15 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-400" />
+          </div>
+        </div>
+        <button type="submit" class="w-full py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs transition active:scale-95">
+          Simpan Menu ke Etalase
+        </button>
+      </form>
+    </div>
+
+    <!-- Daftar Menu Warung -->
+    <div class="rounded-3xl bg-[#111A2E] border border-white/10 p-4 space-y-3">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-extrabold text-white">🍽️ Daftar Menu ({{ menu_items | length }})</h2>
+        <span class="text-[11px] text-emerald-400 font-semibold">Harga asli · 0% markup</span>
+      </div>
+      {% if menu_items %}
+      <ul class="space-y-2.5">
+        {% for item in menu_items %}
+        <li class="rounded-2xl bg-slate-950/65 border {% if item.is_available %}border-white/10{% else %}border-red-500/25 opacity-65{% endif %} p-3 flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <p class="font-bold text-sm text-white truncate">{{ item.name }}</p>
+            <p class="text-xs font-extrabold text-emerald-400 tabular-nums mt-0.5">Rp{{ item.price_idr | idr }}{% if item.description %} <span class="text-slate-400 font-normal">· {{ item.description }}</span>{% endif %}</p>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <form method="post" action="/merchant/menu/{{ item.id }}/toggle">
+              <input type="hidden" name="is_available" value="{{ '0' if item.is_available else '1' }}" />
+              <button type="submit" class="px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold {% if item.is_available %}bg-emerald-500/20 text-emerald-300 border border-emerald-400/35{% else %}bg-slate-800 text-slate-400 border border-white/10{% endif %}">
+                {{ 'Ada' if item.is_available else 'Habis' }}
+              </button>
+            </form>
+            <form method="post" action="/merchant/menu/{{ item.id }}/delete">
+              <button type="submit" class="px-2 py-1.5 rounded-xl bg-red-500/15 text-red-300 text-[11px] font-bold hover:bg-red-500/25">✕</button>
+            </form>
+          </div>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="text-xs text-slate-400 text-center py-4">Belum ada menu. Tambahkan menu pertamamu di atas!</p>
+      {% endif %}
+    </div>
+
+    <!-- Pengaturan Lokasi Peta, WA & Info QRIS Warung -->
+    <div class="rounded-3xl bg-[#111A2E] border border-white/10 p-4 space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <h2 class="text-sm font-extrabold text-white">📍 Lokasi Peta &amp; Info Warung</h2>
+          <p class="text-[11px] text-slate-400">Untuk hitung ongkir jarak otomatis &amp; navigasi Google Maps kurir.</p>
+        </div>
+        <button type="button" id="merchant-gps-btn" class="shrink-0 px-3 py-1.5 rounded-xl bg-indigo-500/25 border border-indigo-400/40 text-indigo-200 text-[11px] font-bold">📍 GPS Saya</button>
+      </div>
+      <form method="post" action="/merchant/store-settings" class="space-y-2.5">
+        <label class="flex items-center gap-2 text-xs text-slate-200 font-semibold">
+          <input type="checkbox" name="is_open" class="w-4 h-4 accent-emerald-500" {% if is_store_open %}checked{% endif %} />
+          Warung BUKA (tampil di daftar pesan konsumen)
+        </label>
+        <div>
+          <label class="block text-[11px] font-bold text-slate-400 mb-1">Alamat &amp; Patokan Warung</label>
+          <input name="store_address" value="{{ merchant.store_address or '' }}" placeholder="mis. Jl. Melati No. 12, depan Indomaret" class="w-full rounded-xl bg-slate-950/80 border border-white/15 px-3 py-2 text-xs text-white" />
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="block text-[11px] font-bold text-slate-400 mb-1">No. WA Warung</label>
+            <input name="whatsapp_number" value="{{ merchant.whatsapp_number or '' }}" placeholder="0812..." class="w-full rounded-xl bg-slate-950/80 border border-white/15 px-3 py-2 text-xs text-white" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold text-slate-400 mb-1">Info QRIS / DANA</label>
+            <input name="payment_info" value="{{ merchant.payment_info or '' }}" placeholder="DANA 0812... a.n." class="w-full rounded-xl bg-slate-950/80 border border-white/15 px-3 py-2 text-xs text-white" />
+          </div>
+        </div>
+        <input type="hidden" id="m-lat" name="store_lat" value="{{ merchant.store_lat if merchant.store_lat is not none else '' }}" />
+        <input type="hidden" id="m-lng" name="store_lng" value="{{ merchant.store_lng if merchant.store_lng is not none else '' }}" />
+        <div id="merchant-loc-map" class="w-full h-44 rounded-2xl border border-white/15 overflow-hidden bg-slate-950 z-0"></div>
+        <p id="m-coord-label" class="text-[11px] text-slate-400">
+          {% if merchant.store_lat is not none %}Titik tersimpan: {{ '%.5f' | format(merchant.store_lat) }}, {{ '%.5f' | format(merchant.store_lng) }}{% else %}Klik peta atau tombol GPS untuk mengunci lokasi warung.{% endif %}
+        </p>
+        <button type="submit" class="w-full py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-slate-950 font-extrabold text-xs transition">Simpan Lokasi &amp; Pengaturan</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- =====================================================================
+       TAB 3: KASIR WALK-IN (Pembeli Makan di Tempat / Bungkus Langsung)
+       ===================================================================== -->
+  <section id="tab-kasir" data-tab-panel="kasir" class="hidden flex-1 px-4 pt-4 pb-6 space-y-4">
+
+    <!-- Kuota Harian Ringkas -->
+    <div class="rounded-3xl bg-[#111A2E] border border-white/10 p-4 space-y-2">
+      <div class="flex items-center justify-between text-xs">
+        <span class="font-bold text-slate-300">Kuota Harian Warung</span>
+        <span class="font-extrabold text-emerald-400 tabular-nums">Sisa Rp{{ merchant.sisa_kuota_harian_idr | idr }}</span>
+      </div>
+      <div class="h-2 rounded-full bg-slate-800 overflow-hidden">
+        <div class="h-full rounded-full bg-gradient-to-r from-indigo-400 to-emerald-400" style="width: {{ merchant.persen_terpakai }}%"></div>
+      </div>
+      <p class="text-[11px] text-slate-400">Terpakai Rp{{ merchant.kuota_terpakai_idr | idr }} / Rp{{ merchant.effective_kuota_harian_idr | idr }}</p>
+    </div>
+
+    <!-- Form Kasir Walk-in -->
+    <div class="rounded-3xl bg-[#111A2E] border border-white/10 p-4 space-y-3">
+      <div>
+        <h2 class="text-sm font-extrabold text-white">🧾 Kasir Walk-in (Beli Langsung di Warung)</h2>
+        <p class="text-[11px] text-slate-400 mt-0.5">Buat QR &amp; Dynamic PIN 4 digit untuk pembeli langsung di meja kasir.</p>
+      </div>
+      <form method="post" action="/orders" class="space-y-3">
+        <input type="hidden" name="tx_mode" value="DIRECT_WALKIN" />
+        <input type="hidden" name="platform" value="" />
+        <input type="hidden" name="order_id" value="" />
+        <input type="hidden" name="pickup_pin" value="" />
+        <input type="hidden" name="idempotency_key" value="{{ form.idempotency_key or '' }}" />
+        <div>
+          <label for="amount_idr" class="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">Total Belanja (Rp · Min Rp10.000)</label>
+          <input id="amount_idr" name="amount_idr" type="number" min="10000" step="500" required value="{{ form.amount_idr or '' }}" placeholder="mis. 25000"
+                 class="w-full rounded-2xl bg-slate-950/80 border border-white/15 px-3.5 py-3 text-base font-extrabold text-white tabular-nums placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-400" />
+        </div>
+        <div>
+          <label for="order_note" class="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">Catatan Pesanan (opsional)</label>
+          <input id="order_note" name="order_note" value="{{ form.order_note or '' }}" placeholder="mis. 2x Nasi Goreng + Es Teh"
+                 class="w-full rounded-2xl bg-slate-950/80 border border-white/15 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-400" />
+        </div>
+        <button type="submit" class="w-full py-3.5 rounded-2xl bg-indigo-500 hover:bg-indigo-400 text-slate-950 font-extrabold text-sm shadow-lg shadow-indigo-500/20 transition active:scale-95">
+          Buat QR &amp; Dynamic PIN
+        </button>
+      </form>
+    </div>
+
+    <!-- Hasil QR Walk-in Aktif (WhatsApp-style B&W QR baked on canvas) -->
+    {% if result %}
+    <div id="active-qr-card" data-order-id="{{ result.order.id }}" class="rounded-3xl bg-white text-slate-900 p-5 text-center space-y-3 shadow-2xl">
+      <div class="flex items-center justify-between text-xs">
+        <span class="font-extrabold text-indigo-700">Blok #{{ result.order.block_number }} · {{ result.order.order_id }}</span>
+        <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold text-[10px]">MENUNGGU SCAN</span>
+      </div>
+      <div class="bg-indigo-50 rounded-2xl py-2.5 px-3">
+        <p class="text-[10px] uppercase tracking-wider text-indigo-600 font-bold">Dynamic PIN Kasir</p>
+        <p id="dynamic-pin" class="text-4xl font-extrabold font-mono tracking-[0.25em] text-indigo-900 mt-0.5">{{ result.order.pickup_pin }}</p>
+      </div>
+      <div class="flex justify-center">
+        <div id="qr-customer-box" data-url="{{ result.customer_claim_url }}" class="p-2 bg-white rounded-2xl border border-slate-200 inline-block"></div>
+      </div>
+      <p class="text-xs text-slate-600">Total <strong>Rp{{ result.order.amount_idr | idr }}</strong> · Pembeli scan QR ini &amp; masukkan PIN di atas.</p>
+      <p class="text-[11px] font-mono text-slate-500">Kode: {{ result.customer_claim.claim_code }}</p>
+    </div>
+    {% endif %}
+
+    <!-- Order Walk-in Pending -->
+    {% if pending_orders %}
+    <div class="rounded-3xl bg-[#111A2E] border border-amber-400/30 p-4 space-y-2.5">
+      <h3 class="text-xs font-extrabold uppercase tracking-wider text-amber-300">⏳ Menunggu Konfirmasi Pembeli ({{ pending_orders | length }})</h3>
+      {% for o in pending_orders %}
+      <div class="rounded-2xl bg-slate-950/60 border border-white/10 p-3 flex items-center justify-between gap-2 text-xs">
+        <div>
+          <p class="font-bold text-white">#{{ o.block_number }} · {{ o.order_id }}</p>
+          <p class="text-slate-400">Rp{{ o.amount_idr | idr }} · PIN <strong class="text-amber-300 font-mono">{{ o.pickup_pin }}</strong></p>
+        </div>
+        {% if o.customer_claim_code %}
+        <a href="/claim/{{ o.customer_claim_code }}" class="px-2.5 py-1.5 rounded-xl bg-white/10 text-sky-300 font-bold">Buka QR</a>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
+
+  <!-- =====================================================================
+       TAB 4: SALDO RUPIAH, $POD, LEVEL MITRA, PROFIL & AKUN
+       ===================================================================== -->
+  <section id="tab-saldo" data-tab-panel="saldo" class="hidden flex-1 px-4 pt-4 pb-6 space-y-4">
+
+    {% include "_rupiah_wallet.html" %}
+
+    {% if merchant_balance %}
+    <div class="rounded-3xl bg-gradient-to-br from-indigo-600 via-violet-700 to-slate-950 border border-indigo-400/30 p-5 shadow-2xl relative overflow-hidden">
+      <div class="relative z-10">
+        <p class="text-[11px] font-bold uppercase tracking-wider text-indigo-100/80">Total POD Ter-mint</p>
+        <div class="flex items-baseline gap-2 mt-1">
+          <span class="text-4xl font-extrabold text-white tracking-tight tabular-nums">{{ merchant_balance.grand_total_minted }}</span>
+          <span class="text-sm font-extrabold text-indigo-200">POD</span>
+        </div>
+        <p class="text-[11px] text-indigo-100/75 mt-1">Terkunci {{ merchant_balance.grand_locked }} · Terbuka {{ merchant_balance.grand_unlocked }} · Menunggu Handshake: {{ merchant_balance.pending_total }} POD</p>
+        <div class="grid grid-cols-2 gap-2.5 mt-4">
+          <div class="rounded-2xl bg-black/25 border border-white/10 p-3">
+            <p class="text-[10px] uppercase text-indigo-100/70">POD dari Transaksi</p>
+            <p class="text-lg font-extrabold text-white tabular-nums mt-0.5">{{ merchant_balance.tx_confirmed_total }} POD</p>
+            <p class="text-[10px] text-indigo-200/75">bagian toko 15%/25%</p>
+          </div>
+          <div class="rounded-2xl bg-black/25 border border-white/10 p-3">
+            <p class="text-[10px] uppercase text-indigo-100/70">POD Bonus Referral</p>
+            <p class="text-lg font-extrabold text-white tabular-nums mt-0.5">{{ merchant_balance.referral_bonus_total }} POD</p>
+            <p class="text-[10px] text-indigo-200/75">2% dari Kas Protokol</p>
+          </div>
+        </div>
+      </div>
+    </div>
+    {% endif %}
+
+    <!-- 1 Kartu Ringkas Level Mitra Aktif -->
+    <div class="rounded-3xl bg-[#111A2E] border border-white/10 p-4 flex items-center justify-between gap-3">
+      <div>
+        <p class="text-[10px] uppercase tracking-wider text-emerald-400 font-bold">Level Mitra Aktif</p>
+        <p class="text-sm font-extrabold text-white mt-0.5">{{ merchant.partner_level.label }}</p>
+        <p class="text-[11px] text-slate-400 mt-0.5">Kuota Harian: Rp{{ merchant.effective_kuota_harian_idr | idr }}/hari</p>
+      </div>
+      <a href="/merchant/level" class="shrink-0 px-3.5 py-2.5 rounded-2xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 text-emerald-300 text-xs font-extrabold">
+        Naik Level →
       </a>
     </div>
 
-    <div class="grid grid-cols-3 gap-2.5 sm:gap-3 mt-4 text-center">
-      <div class="bg-slate-50 rounded-xl py-2.5 px-2">
-        <p class="text-[11px] uppercase tracking-wide text-slate-500">Kuota Harian</p>
-        <p class="font-bold text-sm sm:text-base text-indigo-700">Rp{{ merchant.effective_kuota_harian_idr | idr }}</p>
-      </div>
-      <div class="bg-slate-50 rounded-xl py-2.5 px-2">
-        <p class="text-[11px] uppercase tracking-wide text-slate-500">Terpakai</p>
-        <p class="font-bold text-sm sm:text-base">Rp{{ merchant.kuota_terpakai_idr | idr }}</p>
-      </div>
-      <div class="bg-slate-50 rounded-xl py-2.5 px-2">
-        <p class="text-[11px] uppercase tracking-wide text-slate-500">Sisa Hari Ini</p>
-        <p class="font-bold text-sm sm:text-base text-emerald-700">Rp{{ merchant.sisa_kuota_harian_idr | idr }}</p>
-      </div>
-    </div>
-    <div class="mt-3">
-      <div class="flex justify-between text-[11px] text-slate-500 mb-1">
-        <span>Pemakaian kuota hari ini</span>
-        <span class="font-semibold text-slate-700">{{ merchant.persen_terpakai }}% terpakai</span>
-      </div>
-      <div class="h-2 bg-slate-200 rounded-full overflow-hidden">
-        <div class="h-full {% if merchant.persen_terpakai >= 90 %}bg-red-500{% elif merchant.persen_terpakai >= 70 %}bg-amber-500{% else %}bg-emerald-500{% endif %} rounded-full" style="width: {{ merchant.persen_terpakai }}%"></div>
-      </div>
-    </div>
-    <div class="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs">
-      <button type="button" id="sound-toggle-btn" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition">
-        🔔 Suara Koin POD: Aktif
-      </button>
-      <button type="button" id="sound-test-btn" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-full font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition">
-        🔊 Tes Suara Koin
-      </button>
-      <span id="live-poll-indicator" class="ml-auto text-[11px] text-slate-400"></span>
-    </div>
-  </section>
-
-  <!-- Banner Notifikasi Live (muncul otomatis saat Handshake 2 selesai) -->
-  <div id="live-confirm-banner" class="hidden" role="status" aria-live="assertive"></div>
-
-  <!-- Kasir Utama & Hasil QR (langsung di bagian atas agar cepat dipakai kasir) -->
-  <div class="grid md:grid-cols-5 gap-5 items-start">
-    <!-- Form 3 mode -->
-    <section class="md:col-span-2 bg-white rounded-2xl shadow-sm p-5">
-      <h2 class="font-bold text-lg mb-1">Transaksi Baru — Tahap 1 (Kasir)</h2>
-      <p class="text-xs text-slate-500 mb-4">PIN dari kasir membuat blok <strong>AWAITING_HANDSHAKE</strong>; minting menunggu konfirmasi Konsumen. Form aplikasi super ringkas — <strong>tanpa input menu</strong>: cukup Order ID, PIN Penjemputan, dan Total Harga Rp dari aplikasi.</p>
-      <form method="post" action="/orders" class="space-y-4" id="pod-form" onsubmit="var b=this.querySelector('button[type=submit]'); if(b){b.disabled=true;b.textContent='Memproses...';}">
-        <input type="hidden" name="merchant_id" value="{{ merchant.id }}" />
-        <input type="hidden" name="idempotency_key" value="{{ form.idempotency_key or '' }}" />
-        <div>
-          <label for="tx_mode" class="block text-sm font-medium mb-1">Mode Transaksi</label>
-          <select id="tx_mode" name="tx_mode" required class="w-full border border-slate-300 rounded-xl px-3 py-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500">
-            <option value="DELIVERY_APP" {% if form.tx_mode == 'DELIVERY_APP' %}selected{% endif %}>DELIVERY_APP — Delivery aplikasi, 4-Way Split 50/30/15/5</option>
-            <option value="APP_SELF_PICKUP" {% if form.tx_mode == 'APP_SELF_PICKUP' %}selected{% endif %}>APP_SELF_PICKUP — Ambil sendiri, 3-Way Split 65/25/10</option>
-            <option value="DIRECT_WALKIN" {% if form.tx_mode == 'DIRECT_WALKIN' %}selected{% endif %}>DIRECT_WALKIN — Beli langsung di toko, 3-Way Split 65/25/10</option>
-          </select>
-        </div>
-        <div data-app-fields>
-          <span class="block text-sm font-medium mb-1">Platform Delivery (hanya yang aktif)</span>
-          {% if active_platforms %}
-          <div class="flex flex-wrap gap-2">
-            {% for p in active_platforms %}
-            <label class="inline-flex items-center gap-1.5 border border-slate-300 rounded-full px-3 py-2 text-sm font-semibold cursor-pointer hover:border-indigo-400 has-[:checked]:border-indigo-600 has-[:checked]:bg-indigo-50">
-              <input type="radio" name="platform" value="{{ p }}" class="accent-indigo-600" {% if (form.platform or active_platforms[0]) == p %}checked{% endif %} />
-              {{ p }}
-            </label>
-            {% endfor %}
-          </div>
-          {% else %}
-          <div class="text-sm bg-amber-50 border border-amber-200 text-amber-800 rounded-xl px-3 py-2.5">
-            Belum ada platform delivery yang diaktifkan untuk toko ini.
-            <a href="#integrasi" class="font-bold underline">Aktifkan GoFood / GrabFood / ShopeeFood di kartu Integrasi Delivery App →</a>
-          </div>
-          {% endif %}
-        </div>
-        <div data-app-fields>
-          <label for="order_id" class="block text-sm font-medium mb-1">Order ID</label>
-          <input id="order_id" name="order_id" value="{{ form.order_id or '' }}" placeholder="mis. GF-88213 / G-1029" autocomplete="off"
-                 class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
-        </div>
-        <div data-app-fields>
-          <label for="pickup_pin" class="block text-sm font-medium mb-1">PIN Resmi Aplikasi (Tahap 1)</label>
-          <input id="pickup_pin" name="pickup_pin" value="{{ form.pickup_pin or '' }}" placeholder="PIN dari aplikasi (mis. 4821)" inputmode="text" autocomplete="off"
-                 class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
-        </div>
-        <p id="walkin-note" class="hidden text-sm bg-indigo-50 border border-indigo-100 text-indigo-800 rounded-xl px-3 py-2.5">
-          Mode <strong>DIRECT_WALKIN</strong>: Order ID &amp; Dynamic Counter PIN 4-digit dibuat sistem, berlaku <strong>30 menit</strong>. Tunjukkan PIN dari layar hasil ke Konsumen.
-        </p>
-        <div id="walkin-fields" class="hidden">
-          <label for="order_note" class="block text-sm font-medium mb-1">Catatan Pesanan / Menu <span class="text-slate-400 font-normal">(opsional, khusus walk-in)</span></label>
-          <input id="order_note" name="order_note" value="{{ form.order_note or '' }}" maxlength="200" placeholder="mis. 2x Nasi Goreng, pedas sedang" autocomplete="off"
-                 class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
-        </div>
-        <div>
-          <label for="amount_idr" class="block text-sm font-medium mb-1">Nominal (Rp) — minimum Rp10.000</label>
-          <input id="amount_idr" name="amount_idr" required type="number" min="10000" step="1" value="{{ form.amount_idr or '' }}" placeholder="50000" inputmode="numeric"
-                 class="w-full border border-slate-300 rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
-          <p class="text-[11px] text-slate-400 mt-1">Mint dasar 1 POD per Rp1.000 (0 pre-mine, halving otomatis tiap 100 blok).</p>
-        </div>
-        <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl py-3 transition">Buat Blok &amp; QR Handshake</button>
-      </form>
-    </section>
-
-    <!-- Hasil handshake -->
-    <section class="md:col-span-3 space-y-5">
-      {% if result %}
-      <div id="hasil-pod" data-order-id="{{ result.order.id }}" data-status="{{ result.order.handshake_status }}" class="bg-white rounded-2xl shadow-sm border-2 border-indigo-200 p-5">
-        <div class="flex flex-wrap items-center gap-2 mb-3">
-          <h2 class="font-bold text-lg text-indigo-900">Blok #{{ result.order.block_number }} Dibuat — Tahap 1</h2>
-          <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">{{ result.order.handshake_status }}</span>
-          <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">{{ result.order.tx_mode }}</span>
-        </div>
-        <dl class="text-xs space-y-1.5 text-slate-600 mb-4">
-          <div class="flex gap-2"><dt class="w-24 shrink-0 font-semibold">Order</dt><dd>{{ result.order.platform }} · {{ result.order.order_id }} · Rp{{ result.order.amount_idr | idr }}</dd></div>
-          {% if result.order.order_note %}<div class="flex gap-2"><dt class="w-24 shrink-0 font-semibold">Catatan</dt><dd>{{ result.order.order_note }}</dd></div>{% endif %}
-          <div class="flex gap-2"><dt class="w-24 shrink-0 font-semibold">Unified Hash</dt><dd class="break-all font-mono" title="{{ result.order.pod_hash }}">{{ result.order.pod_hash[:32] }}…</dd></div>
-          <div class="flex gap-2"><dt class="w-24 shrink-0 font-semibold">Prev Hash</dt><dd class="break-all font-mono" title="{{ result.order.prev_hash }}">{{ result.order.prev_hash[:32] }}…</dd></div>
-          <div class="flex gap-2"><dt class="w-24 shrink-0 font-semibold">Tahap 2</dt><dd>Konsumen membuka QR (sesi Konsumennya dikenali otomatis) &amp; memasukkan PIN konfirmasi → CONFIRMED_MINTED + catatan Solana Devnet. Batas: {{ result.order.expires_at }}</dd></div>
-        </dl>
-
-        {% if result.order.tx_mode == 'DIRECT_WALKIN' %}
-        <div class="bg-indigo-50 border border-indigo-200 rounded-2xl p-5 text-center mb-4">
-          <p class="text-xs uppercase tracking-widest text-indigo-600 font-bold">Dynamic Counter PIN — Direct Walk-In</p>
-          <p id="dynamic-pin" class="text-5xl font-extrabold tracking-[0.3em] text-indigo-800 my-2">{{ result.order.pickup_pin }}</p>
-          <p class="text-sm text-indigo-700">Berlaku <span id="pin-countdown" class="font-bold" data-expires-at="{{ result.order.expires_at }}">30:00</span> — berikan PIN ini ke Konsumen untuk konfirmasi.</p>
-        </div>
-        {% endif %}
-
-        <div class="bg-slate-50 rounded-xl p-4 mb-4">
-          <p class="font-bold text-sm mb-2">Rincian Dynamic Mint Split ({{ result.order.tx_mode }})</p>
-          <ul class="text-sm space-y-1">
-            {% for role, amt in result.split.items() %}
-            <li class="flex justify-between"><span class="capitalize">{{ role }}</span><span class="font-semibold">{{ amt }} POD</span></li>
-            {% endfor %}
-          </ul>
-          <p class="text-[11px] text-slate-400 mt-2">Token ter-mint &amp; TERKUNCI saat handshake selesai; Solana dicatat pada Tahap 2.</p>
-        </div>
-
-        <div class="grid {% if result.courier_claim %}sm:grid-cols-2{% else %}sm:grid-cols-1{% endif %} gap-4">
-          <div class="border border-slate-200 rounded-2xl p-4 text-center bg-gradient-to-b from-slate-50 to-white">
-            <div class="inline-flex items-center gap-1.5 text-[11px] font-extrabold tracking-wide uppercase text-slate-700 bg-white border border-slate-200 rounded-full px-3 py-1 shadow-xs">
-              <img src="/static/favicon-192x192.png" alt="PODPAY" class="w-4 h-4 object-contain" />
-              <span>PODPAY · {{ merchant.nama_toko }}</span>
-            </div>
-            <p class="font-bold mt-2">QR Konsumen (Konfirmasi)</p>
-            <p class="text-2xl font-extrabold text-indigo-700 my-1">{{ result.customer_claim.token_amount }} <span class="text-sm">POD</span></p>
-            <div class="inline-flex items-center justify-center bg-white p-2 rounded-2xl border border-slate-200 shadow-xs my-1">
-              <div id="qr-customer"
-                   data-url="{{ result.customer_claim_url }}"
-                   data-shop="{{ merchant.nama_toko }}"
-                   data-label="QR Konsumen · {{ result.customer_claim.token_amount }} POD"
-                   data-code="{{ result.customer_claim.claim_code }}"
-                   data-order="{{ result.order.order_id }}"
-                   class="w-[196px] h-[196px] flex items-center justify-center"></div>
-            </div>
-            <p class="font-mono font-bold text-xs sm:text-sm mt-2 break-all">{{ result.customer_claim.claim_code }}</p>
-            <p class="text-[11px] break-all text-slate-500 mt-0.5">{{ result.customer_claim_url }}</p>
-            <button type="button" data-download-qr="qr-customer" class="mt-3 inline-flex items-center gap-1.5 bg-slate-900 hover:bg-slate-700 text-white text-xs font-bold px-4 py-2 rounded-xl transition">
-              Unduh Gambar QR (PNG)
-            </button>
-          </div>
-          {% if result.courier_claim %}
-          <div class="border border-slate-200 rounded-2xl p-4 text-center bg-gradient-to-b from-slate-50 to-white">
-            <div class="inline-flex items-center gap-1.5 text-[11px] font-extrabold tracking-wide uppercase text-slate-700 bg-white border border-slate-200 rounded-full px-3 py-1 shadow-xs">
-              <img src="/static/favicon-192x192.png" alt="PODPAY" class="w-4 h-4 object-contain" />
-              <span>PODPAY · {{ merchant.nama_toko }}</span>
-            </div>
-            <p class="font-bold mt-2">QR Kurir</p>
-            <p class="text-2xl font-extrabold text-emerald-700 my-1">{{ result.courier_claim.token_amount }} <span class="text-sm">POD</span></p>
-            <div class="inline-flex items-center justify-center bg-white p-2 rounded-2xl border border-slate-200 shadow-xs my-1">
-              <div id="qr-courier"
-                   data-url="{{ result.courier_claim_url }}"
-                   data-shop="{{ merchant.nama_toko }}"
-                   data-label="QR Kurir · {{ result.courier_claim.token_amount }} POD"
-                   data-code="{{ result.courier_claim.claim_code }}"
-                   data-order="{{ result.order.order_id }}"
-                   class="w-[196px] h-[196px] flex items-center justify-center"></div>
-            </div>
-            <p class="font-mono font-bold text-xs sm:text-sm mt-2 break-all">{{ result.courier_claim.claim_code }}</p>
-            <p class="text-[11px] break-all text-slate-500 mt-0.5">{{ result.courier_claim_url }}</p>
-            <button type="button" data-download-qr="qr-courier" class="mt-3 inline-flex items-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold px-4 py-2 rounded-xl transition">
-              Unduh Gambar QR (PNG)
-            </button>
-          </div>
-          {% endif %}
-        </div>
-        <p class="text-xs text-slate-500 mt-4">Tanpa tombol edit/cancel/hapus: blok hanya berubah lewat handshake Tahap 2 atau kedaluwarsa otomatis.</p>
-      </div>
-      {% else %}
-      <div class="bg-white rounded-2xl shadow-sm p-5 text-sm text-slate-500">
-        <h2 class="font-bold text-slate-700 mb-1">Hasil Handshake &amp; QR Code</h2>
-        <p>Setelah Tahap 1 kasir, QR Konsumen (dan Kurir untuk DELIVERY_APP) tampil di sini. Penerima membuka QR, memilih akun, lalu memasukkan PIN sebagai konfirmasi Tahap 2.</p>
-      </div>
-      {% endif %}
-
-      {% if pending_orders %}
-      <section id="pending-orders" data-pending-ids="{% for o in pending_orders %}{{ o.id }}{% if not loop.last %},{% endif %}{% endfor %}" class="bg-amber-50 border-2 border-amber-300 rounded-2xl shadow-sm p-5">
-        <div class="flex items-center justify-between gap-2 mb-3">
-          <h2 class="font-extrabold text-amber-950">Menunggu Konfirmasi Pembeli (Pending · {{ pending_orders | length }})</h2>
-          <span class="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-amber-200 text-amber-900">Aktif</span>
-        </div>
-        <ul class="space-y-2.5">
-          {% for o in pending_orders %}
-          <li class="bg-white border border-amber-200 rounded-xl p-3.5">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-900 text-white">#{{ o.block_number }}</span>
-              <span class="font-bold text-sm">{{ o.order_id }}</span>
-              <span class="text-sm font-semibold text-indigo-700">Rp{{ o.amount_idr | idr }}</span>
-              {% if o.tx_mode == 'DIRECT_WALKIN' %}<span class="text-xs font-mono font-extrabold px-2 py-0.5 rounded-lg bg-indigo-100 text-indigo-800">PIN: {{ o.pickup_pin }}</span>{% endif %}
-              <span class="ml-auto text-[11px] text-amber-800 font-semibold">Batas: {{ o.expires_at | wib }}</span>
-            </div>
-            <div class="mt-2 flex flex-wrap items-center gap-2">
-              <a href="/merchant?created_order_id={{ o.id }}" class="text-xs font-bold inline-flex items-center gap-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl px-3.5 py-2 transition">
-                Buka Barcode / QR &amp; PIN →
-              </a>
-              {% for c in o.claims if c.claim_code %}
-              <a href="/claim/{{ c.claim_code }}" class="text-[11px] font-semibold px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200">
-                Link {{ 'Konsumen' if c.role == 'customer' else 'Kurir' }} ({{ c.token_amount }} POD)
-              </a>
-              {% endfor %}
-            </div>
-          </li>
-          {% endfor %}
-        </ul>
-      </section>
-      {% endif %}
-
-      <section class="bg-white rounded-2xl shadow-sm p-5">
-        <div class="flex items-center justify-between mb-3">
-          <h2 class="font-bold">Riwayat Order Hari Ini · WIB ({{ today_orders | length }})</h2>
-          <a href="/explorer" class="text-xs font-semibold text-indigo-700">Buka PODPAY Scan →</a>
-        </div>
-        {% if today_orders %}
-        <ul class="divide-y divide-slate-100">
-          {% for o in today_orders %}
-          <li class="py-3">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-800 text-white">#{{ o.block_number }}</span>
-              <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">{{ o.tx_mode }}</span>
-              <span class="text-[11px] font-bold px-2 py-0.5 rounded-full {% if o.handshake_status == 'CONFIRMED_MINTED' %}bg-emerald-100 text-emerald-800{% elif o.handshake_status == 'EXPIRED' %}bg-red-100 text-red-700{% else %}bg-amber-100 text-amber-800{% endif %}">{{ o.handshake_status }}</span>
-              <span class="font-semibold text-sm">{{ o.order_id }}</span>
-              <span class="text-sm text-slate-600">Rp{{ o.amount_idr | idr }}</span>
-              <span class="ml-auto text-[11px] text-slate-400">{{ o.created_at | wib }}</span>
-            </div>
-            <p class="font-mono text-[11px] text-slate-400 break-all mt-1" title="{{ o.pod_hash }}">{{ o.pod_hash[:20] }}…</p>
-            {% if o.order_note %}<p class="text-[11px] text-slate-500 mt-0.5">Catatan: {{ o.order_note }}</p>{% endif %}
-            <div class="flex flex-wrap gap-2 mt-1.5">
-              {% for c in o.claims if c.claim_code %}
-              <a href="/claim/{{ c.claim_code }}" class="text-[11px] font-semibold px-2 py-1 rounded-lg {% if c.role == 'customer' %}bg-indigo-50 text-indigo-700{% else %}bg-emerald-50 text-emerald-700{% endif %}">
-                QR {% if c.role == 'customer' %}Konsumen{% else %}Kurir{% endif %} · {{ c.claim_code }} · {{ c.token_amount }} POD · {{ c.status | upper }}
-              </a>
-              {% endfor %}
-            </div>
-            {% if o.handshake_status == 'AWAITING_HANDSHAKE' %}
-            <div class="mt-2">
-              <a href="/merchant?created_order_id={{ o.id }}"
-                 class="text-xs font-bold inline-flex items-center gap-1.5 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl px-3 py-1.5 hover:bg-amber-100">
-                Lihat Barcode &amp; Kembali ke Order — Belum Handshake 2
-              </a>
-            </div>
-            {% endif %}
-          </li>
-          {% endfor %}
-        </ul>
-        {% else %}
-        <p class="text-sm text-slate-400">Belum ada order hari ini (WIB).</p>
-        {% endif %}
-
-        {% if recent_orders and (recent_orders | length) > (today_orders | length) %}
-        <details class="mt-4 pt-3 border-t border-slate-100">
-          <summary class="cursor-pointer text-xs font-bold text-indigo-700 hover:underline">Lihat Riwayat Order Terbaru Sebelumnya ({{ recent_orders | length }} terakhir)</summary>
-          <ul class="divide-y divide-slate-100 mt-2">
-            {% for o in recent_orders %}
-            <li class="py-2.5 text-xs flex flex-wrap items-center gap-2">
-              <span class="font-bold text-slate-700">#{{ o.block_number }}</span>
-              <span class="font-semibold">{{ o.order_id }}</span>
-              <span class="text-slate-600">Rp{{ o.amount_idr | idr }}</span>
-              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold {% if o.handshake_status == 'CONFIRMED_MINTED' %}bg-emerald-100 text-emerald-800{% elif o.handshake_status == 'EXPIRED' %}bg-red-100 text-red-700{% else %}bg-amber-100 text-amber-800{% endif %}">{{ o.handshake_status }}</span>
-              <span class="ml-auto text-slate-400">{{ o.created_at | wib }}</span>
-            </li>
-            {% endfor %}
-          </ul>
-        </details>
-        {% endif %}
-      </section>
-    </section>
-  </div>
-
-  {% if merchant_balance %}
-  <section class="bg-white rounded-2xl shadow-sm p-5">
-    <div class="flex flex-wrap items-baseline gap-x-3 mb-3">
-      <h2 class="font-bold">Saldo Token $POD — Rincian Lengkap</h2>
-      <span class="text-xs text-slate-500">Akun @{{ current_user.handle }} · bagian toko 15%/25% + bonus referral 2% (protocol-funded, tanpa inflasi)</span>
-    </div>
-    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-      <div class="bg-indigo-50 rounded-xl py-3 px-2">
-        <p class="text-[11px] uppercase text-slate-500">(1) POD dari Transaksi</p>
-        <p class="font-extrabold text-lg text-indigo-700">{{ merchant_balance.tx_confirmed_total }} POD</p>
-        <p class="text-[10px] text-slate-400">ter-mint dari order terkonfirmasi</p>
-      </div>
-      <div class="bg-emerald-50 rounded-xl py-3 px-2">
-        <p class="text-[11px] uppercase text-slate-500">(2) POD Bonus Referral</p>
-        <p class="font-extrabold text-lg text-emerald-700">{{ merchant_balance.referral_bonus_total }} POD</p>
-        <p class="text-[10px] text-slate-400">2% dipotong dari Kas Protokol</p>
-      </div>
-      <div class="bg-slate-900 text-white rounded-xl py-3 px-2">
-        <p class="text-[11px] uppercase text-slate-300">(3) Total POD Ter-mint</p>
-        <p class="font-extrabold text-lg">{{ merchant_balance.grand_total_minted }} POD</p>
-        <p class="text-[10px] text-slate-300">transaksi + referral</p>
-      </div>
-      <div class="bg-slate-50 rounded-xl py-3 px-2">
-        <p class="text-[11px] uppercase text-slate-500">Rincian Status</p>
-        <p class="font-bold text-sm">Terkunci {{ merchant_balance.grand_locked }} · Terbuka {{ merchant_balance.grand_unlocked }}</p>
-        <p class="text-[10px] text-amber-700 mt-1">Menunggu Handshake: {{ merchant_balance.pending_total }} POD</p>
-      </div>
-    </div>
-  </section>
-  {% endif %}
-
-  <!-- Integrasi Delivery App eksternal -->
-  <section id="integrasi" class="bg-white rounded-2xl shadow-sm p-5 scroll-mt-24">
-    <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+    <!-- Program Referral -->
+    <div class="rounded-3xl bg-[#111A2E] border border-white/10 p-4 space-y-3">
       <div>
-        <h2 class="font-bold text-lg">Integrasi Delivery App</h2>
-        <p class="text-xs text-slate-500">Deteksi otomatis aplikasi merchant di HP Android (GoBiz, GrabMerchant, Shopee Partner) — kasir hanya bisa bertransaksi dari platform aktif.</p>
+        <h2 class="text-sm font-extrabold text-white">Program Referral Ekosistem <span class="text-emerald-400">(+2%)</span></h2>
+        <p class="text-[11px] text-slate-400 mt-0.5">Ajak pelanggan atau warung lain — bonus 2% dari Kas Protokol tanpa inflasi.</p>
       </div>
-      <button type="button" id="rescan-apps-btn" class="hidden inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition">
-        🔄 Pindai Ulang Aplikasi di HP
-      </button>
-    </div>
-    <div id="app-detect-banner" class="mt-3 text-xs rounded-xl px-3.5 py-2.5 bg-slate-50 border border-slate-200 text-slate-600">
-      💡 Buka lewat <strong>Aplikasi Android PODPAY</strong> agar sistem otomatis mendeteksi GoBiz, GrabMerchant &amp; Shopee Partner yang terpasang di HP Anda.
-    </div>
-    <div class="grid md:grid-cols-3 gap-3 mt-4">
-      {% for i in integrations %}
-      <form method="post" action="/merchant/integrations" data-integration-card="{{ i.platform }}" class="border {% if i.is_active %}border-emerald-300 bg-emerald-50/60{% else %}border-slate-200 bg-slate-50{% endif %} rounded-2xl p-4">
-        <input type="hidden" name="platform" value="{{ i.platform }}" />
-        <div class="flex items-center justify-between gap-2">
-          <p class="font-extrabold {% if i.platform == 'SHOPEEFOOD' %}text-orange-600{% elif i.platform == 'GRABFOOD' %}text-emerald-700{% else %}text-emerald-600{% endif %}">{{ i.platform_name }}</p>
-          <span class="text-[10px] font-bold px-2 py-0.5 rounded-full {% if i.is_active %}bg-emerald-600 text-white{% else %}bg-slate-200 text-slate-600{% endif %}">{{ 'AKTIF' if i.is_active else 'NONAKTIF' }}</span>
+      <div class="flex gap-2">
+        <input id="referral-link-{{ current_user.id }}" type="text" readonly value="{{ referral_link }}"
+               class="w-full rounded-xl bg-slate-950/80 border border-white/15 px-3 py-2.5 text-xs text-slate-200 font-mono" />
+        <button type="button" data-copy-target="referral-link-{{ current_user.id }}"
+                class="copy-ref-btn shrink-0 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold">Salin</button>
+      </div>
+      <p id="copy-status-{{ current_user.id }}" class="text-[11px] text-emerald-400 min-h-[1rem]"></p>
+      <div class="grid grid-cols-3 gap-2 text-center">
+        <div class="rounded-xl bg-slate-950/60 border border-white/10 py-2 px-1">
+          <p class="text-[10px] text-slate-400">Mitra/Pengguna Diajak</p>
+          <p class="text-base font-extrabold text-white tabular-nums">{{ referral.invited_count }}</p>
         </div>
-        <p data-detect-badge="{{ i.platform }}" class="hidden text-[11px] font-bold mt-2"></p>
-        <label class="flex items-center gap-2 text-sm font-medium mt-3">
-          <input type="checkbox" name="is_active" class="w-4 h-4 accent-emerald-600" {% if i.is_active %}checked{% endif %} />
-          Aktifkan {{ i.platform_name }}
-        </label>
-        <label class="block text-sm font-medium mt-3 mb-1" for="outlet-{{ i.platform }}">ID / Nama Outlet</label>
-        <input id="outlet-{{ i.platform }}" name="outlet_id_or_name" value="{{ i.outlet_id_or_name }}" placeholder="mis. {{ i.platform_name }}-OUT-001" autocomplete="off"
-               class="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500" />
-        {% if i.connected_at %}<p class="text-[11px] text-slate-400 mt-2">Terhubung sejak {{ i.connected_at | wib }}</p>{% endif %}
-        <button type="submit" class="w-full mt-3 bg-slate-900 hover:bg-slate-700 text-white text-sm font-bold rounded-xl py-2.5">Simpan {{ i.platform_name }}</button>
+        <div class="rounded-xl bg-slate-950/60 border border-white/10 py-2 px-1">
+          <p class="text-[10px] text-slate-400">Bonus Referral</p>
+          <p class="text-base font-extrabold text-emerald-400 tabular-nums">{{ referral.bonus_total }} POD</p>
+        </div>
+        <div class="rounded-xl bg-slate-950/60 border border-white/10 py-2 px-1">
+          <p class="text-[10px] text-slate-400">Kunci / Buka</p>
+          <p class="text-sm font-bold text-slate-200 tabular-nums mt-0.5">{{ referral.bonus_locked }} / {{ referral.bonus_unlocked }}</p>
+        </div>
+      </div>
+    </div>
+
+    {% include "_profile_security.html" %}
+
+    <!-- Akun & Logout -->
+    <div class="rounded-3xl bg-[#111A2E] border border-white/10 p-4 space-y-3">
+      <div class="flex items-center justify-between">
+        <div>
+          <p class="text-sm font-bold text-white">{{ merchant.nama_toko }}</p>
+          <p class="text-xs text-slate-400">@{{ current_user.handle }} · Role Merchant</p>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <a href="/paper" class="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-xs font-bold text-emerald-300">📘 Paper</a>
+          <a href="/explorer" class="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-slate-200">PODPAY Scan</a>
+        </div>
+      </div>
+      <form method="post" action="/logout">
+        <button type="submit" class="w-full py-3 rounded-2xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 font-bold text-xs transition">
+          Keluar / Ganti Peran
+        </button>
       </form>
-      {% endfor %}
     </div>
   </section>
 
-  {% include "_referral_card.html" %}
-</main>
-<footer class="text-center text-[11px] text-slate-400 pb-6">PODPAY · Don't trust promises, verify every delivery · QR dibuat di browser (CDN)</footer>
+  <!-- Native Floating Bottom Navigation Bar (4 Menu Vital Merchant) -->
+  <nav aria-label="Navigasi Warung"
+       class="fixed bottom-0 inset-x-0 z-40 max-w-md mx-auto bg-[#0B1222]/95 backdrop-blur-xl border-t border-white/10 px-3 pt-2 pb-[max(0.6rem,env(safe-area-inset-bottom))]">
+    <div class="grid grid-cols-4 gap-1">
+      <button type="button" data-switch-tab="order" class="nav-tab-btn relative flex flex-col items-center justify-center gap-1 py-1.5 rounded-2xl text-emerald-400 transition">
+        {% if active_delivery_cnt > 0 %}<span class="absolute top-1 right-5 w-2.5 h-2.5 rounded-full bg-amber-400 ring-2 ring-[#0B1222]"></span>{% endif %}
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4"/></svg>
+        <span class="text-[10px] font-extrabold">Order</span>
+      </button>
+      <button type="button" data-switch-tab="menu" class="nav-tab-btn flex flex-col items-center justify-center gap-1 py-1.5 rounded-2xl text-slate-400 hover:text-slate-200 transition">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h10"/></svg>
+        <span class="text-[10px] font-bold">Menu</span>
+      </button>
+      <button type="button" data-switch-tab="kasir" class="nav-tab-btn flex flex-col items-center justify-center gap-1 py-1.5 rounded-2xl text-slate-400 hover:text-slate-200 transition">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v1m6 11h2m-6 0h-2v4m0-11v3m0 0h.01M12 12h4.01M16 20h4M4 12h4m12 0h.01M5 8h2a1 1 0 001-1V5a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1zm12 0h2a1 1 0 001-1V5a1 1 0 00-1-1h-2a1 1 0 00-1 1v2a1 1 0 001 1zM5 20h2a1 1 0 001-1v-2a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1z"/></svg>
+        <span class="text-[10px] font-bold">Kasir</span>
+      </button>
+      <button type="button" data-switch-tab="saldo" class="nav-tab-btn flex flex-col items-center justify-center gap-1 py-1.5 rounded-2xl text-slate-400 hover:text-slate-200 transition">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
+        <span class="text-[10px] font-bold">Saldo</span>
+      </button>
+    </div>
+  </nav>
+</div>
 {% endblock %}
 
 {% block scripts %}
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script>
 (function () {
-  // Render QR dengan logo hitam-putih PODPAY (kontur putih tipis mengikuti bentuk logo ala WhatsApp, tanpa kotak/list bulat)
-  // MENYATU ke dalam 1 gambar PNG, sehingga klik kanan -> Open Image in New Tab / Save Image tetap membawa logo.
-  var qrLogoBw = new Image();
-  qrLogoBw.src = "/static/qr-logo-bw.png?v=2";
+  var mMap = null;
+  var mMarker = null;
 
-  function buildBakedQr(el, url) {
-    var tmp = document.createElement("div");
-    tmp.style.display = "none";
-    document.body.appendChild(tmp);
-    try {
-      new QRCode(tmp, { text: url, width: 280, height: 280, correctLevel: QRCode.CorrectLevel.H });
-    } catch (e) {
-      document.body.removeChild(tmp);
-      el.innerHTML = '<p class="text-xs text-slate-500 self-center">Buka tautan di bawah kartu ini untuk klaim.</p>';
-      return;
+  function initMerchantMap() {
+    if (mMap || typeof L === 'undefined') return;
+    var el = document.getElementById('merchant-loc-map');
+    if (!el) return;
+    var lat = parseFloat(document.getElementById('m-lat').value) || -6.2088;
+    var lng = parseFloat(document.getElementById('m-lng').value) || 106.8456;
+    mMap = L.map(el).setView([lat, lng], 15);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OSM' }).addTo(mMap);
+    mMarker = L.marker([lat, lng], { draggable: true }).addTo(mMap);
+    function setPin(la, ln) {
+      document.getElementById('m-lat').value = la.toFixed(6);
+      document.getElementById('m-lng').value = ln.toFixed(6);
+      mMarker.setLatLng([la, ln]);
+      var lbl = document.getElementById('m-coord-label');
+      if (lbl) lbl.textContent = 'Titik warung: ' + la.toFixed(5) + ', ' + ln.toFixed(5) + ' (klik Simpan)';
     }
-
-    function compose() {
-      var qrSource = tmp.querySelector("canvas") || tmp.querySelector("img");
-      if (!qrSource) {
-        if (tmp.parentNode) document.body.removeChild(tmp);
-        return;
-      }
-      var pad = 12;
-      var qrSize = 280;
-      var c = document.createElement("canvas");
-      c.width = qrSize + pad * 2;
-      c.height = qrSize + pad * 2;
-      var ctx = c.getContext("2d");
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, c.width, c.height);
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(qrSource, pad, pad, qrSize, qrSize);
-      ctx.imageSmoothingEnabled = true;
-
-      if (qrLogoBw.complete && qrLogoBw.naturalWidth > 0) {
-        // Tanpa kotak putih besar: kontur putih tipis sudah menyatu pada PNG transparan (gaya QR WhatsApp)
-        var logoSize = 74;
-        ctx.drawImage(qrLogoBw, (c.width - logoSize) / 2, (c.height - logoSize) / 2, logoSize, logoSize);
-      }
-
-      var finalImg = document.createElement("img");
-      finalImg.src = c.toDataURL("image/png");
-      finalImg.alt = "QR PODPAY";
-      finalImg.className = "w-[196px] h-[196px] block";
-      el.innerHTML = "";
-      el.appendChild(finalImg);
-      if (tmp.parentNode) document.body.removeChild(tmp);
-    }
-
-    if (qrLogoBw.complete && qrLogoBw.naturalWidth > 0) {
-      setTimeout(compose, 30);
-    } else {
-      qrLogoBw.addEventListener("load", function () { setTimeout(compose, 30); });
-      qrLogoBw.addEventListener("error", function () { setTimeout(compose, 30); });
+    mMarker.on('dragend', function () { var p = mMarker.getLatLng(); setPin(p.lat, p.lng); });
+    mMap.on('click', function (e) { setPin(e.latlng.lat, e.latlng.lng); });
+    var gpsBtn = document.getElementById('merchant-gps-btn');
+    if (gpsBtn) {
+      gpsBtn.addEventListener('click', function () {
+        if (!navigator.geolocation) return;
+        gpsBtn.textContent = '⏳ GPS…';
+        navigator.geolocation.getCurrentPosition(function (pos) {
+          gpsBtn.textContent = '📍 Terkunci ✓';
+          setPin(pos.coords.latitude, pos.coords.longitude);
+          mMap.flyTo([pos.coords.latitude, pos.coords.longitude], 16);
+        }, function () { gpsBtn.textContent = '📍 GPS Saya'; }, { enableHighAccuracy: true, timeout: 8000 });
+      });
     }
   }
 
-  var targets = [
-    { id: "qr-customer" },
-    { id: "qr-courier" }
-  ];
-  targets.forEach(function (t) {
-    var el = document.getElementById(t.id);
-    if (!el) return;
-    var url = el.getAttribute("data-url") || "";
-    buildBakedQr(el, url);
-  });
-
-  // Unduh kartu QR berlogo PODPAY hitam-putih sebagai PNG (gaya kartu QRIS mini untuk WA/cetak thermal).
-  document.querySelectorAll("[data-download-qr]").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      var targetId = btn.getAttribute("data-download-qr");
-      var el = document.getElementById(targetId);
-      if (!el) return;
-      var qrImg = el.querySelector("img");
-      if (!qrImg || !qrImg.complete) return;
-
-      var shop = el.getAttribute("data-shop") || "PODPAY";
-      var label = el.getAttribute("data-label") || "QR PODPAY";
-      var code = el.getAttribute("data-code") || "";
-      var orderId = el.getAttribute("data-order") || "order";
-
-      var card = document.createElement("canvas");
-      card.width = 440;
-      card.height = 560;
-      var ctx = card.getContext("2d");
-
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, card.width, card.height);
-      ctx.strokeStyle = "#e2e8f0";
-      ctx.lineWidth = 4;
-      ctx.strokeRect(2, 2, card.width - 4, card.height - 4);
-
-      ctx.fillStyle = "#0f172a";
-      ctx.fillRect(0, 0, card.width, 86);
-      ctx.fillStyle = "#ffffff";
-      ctx.font = "bold 24px system-ui, -apple-system, sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("PODPAY", card.width / 2, 38);
-      ctx.fillStyle = "#cbd5e1";
-      ctx.font = "600 14px system-ui, -apple-system, sans-serif";
-      ctx.fillText(shop.slice(0, 36), card.width / 2, 64);
-
-      ctx.fillStyle = "#312e81";
-      ctx.font = "bold 18px system-ui, -apple-system, sans-serif";
-      ctx.fillText(label, card.width / 2, 122);
-
-      // Gambar QR yang sudah menyatu dengan logo hitam-putih
-      var qrSize = 304;
-      var qrX = (card.width - qrSize) / 2;
-      var qrY = 132;
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
-      ctx.imageSmoothingEnabled = true;
-
-      ctx.fillStyle = "#0f172a";
-      ctx.font = "bold 13px monospace";
-      ctx.fillText(code, card.width / 2, 462);
-      ctx.fillStyle = "#64748b";
-      ctx.font = "12px system-ui, -apple-system, sans-serif";
-      ctx.fillText("Order: " + orderId, card.width / 2, 488);
-      ctx.fillStyle = "#475569";
-      ctx.font = "600 12px system-ui, -apple-system, sans-serif";
-      ctx.fillText("Scan QR untuk konfirmasi & klaim poin PODPAY", card.width / 2, 522);
-
-      var safeOrder = orderId.replace(/[^A-Za-z0-9_-]/g, "_");
-      var fileName = "PODPAY-" + safeOrder + "-" + targetId + ".png";
-      var dataUrl = card.toDataURL("image/png");
-      if (window.PODPAYAndroid && typeof window.PODPAYAndroid.saveBase64Png === "function") {
-        window.PODPAYAndroid.saveBase64Png(dataUrl, fileName);
-        return;
-      }
-      var link = document.createElement("a");
-      link.download = fileName;
-      link.href = dataUrl;
-      link.click();
+  function switchTab(name) {
+    document.querySelectorAll('[data-tab-panel]').forEach(function (p) {
+      p.classList.toggle('hidden', p.getAttribute('data-tab-panel') !== name);
     });
+    document.querySelectorAll('.nav-tab-btn').forEach(function (b) {
+      var active = b.getAttribute('data-switch-tab') === name;
+      b.classList.toggle('text-emerald-400', active);
+      b.classList.toggle('text-slate-400', !active);
+    });
+    if (name === 'menu') {
+      setTimeout(function () { initMerchantMap(); if (mMap) mMap.invalidateSize(); }, 80);
+    }
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+  document.querySelectorAll('[data-switch-tab]').forEach(function (b) {
+    b.addEventListener('click', function () { switchTab(b.getAttribute('data-switch-tab')); });
   });
 
-  // Toggle field aplikasi vs walk-in sesuai mode terpilih.
-  var modeSel = document.getElementById("tx_mode");
-  var appFields = document.querySelectorAll("[data-app-fields]");
-  var walkinNote = document.getElementById("walkin-note");
-  var walkinFields = document.getElementById("walkin-fields");
-  function syncMode() {
-    var walkin = modeSel && modeSel.value === "DIRECT_WALKIN";
-    if (walkinFields) walkinFields.classList.toggle("hidden", !walkin);
-    appFields.forEach(function (el) {
-      el.classList.toggle("hidden", walkin);
-      el.querySelectorAll("input,select").forEach(function (f) {
-        if (walkin) { f.removeAttribute("required"); } else { f.setAttribute("required", ""); }
+  // Pilih tab awal dari query ?tab=... atau jika baru saja membuat QR walk-in
+  var params = new URLSearchParams(window.location.search);
+  var urlTab = params.get('tab');
+  if (document.getElementById('active-qr-card')) {
+    switchTab('kasir');
+  } else if (urlTab && document.querySelector('[data-tab-panel="' + urlTab + '"]')) {
+    switchTab(urlTab);
+  }
+
+  // Toggle BUKA / TUTUP Warung langsung
+  var openBtn = document.getElementById('store-open-toggle');
+  if (openBtn) {
+    openBtn.addEventListener('click', function () {
+      fetch('/api/merchant/toggle-open', { method: 'POST', credentials: 'same-origin' })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          var on = !!d.is_open;
+          openBtn.className = on
+            ? 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold transition bg-emerald-500 text-slate-950 shadow-[0_0_18px_rgba(16,185,129,0.4)]'
+            : 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold transition bg-slate-800 border border-white/15 text-slate-300';
+          document.getElementById('store-open-dot').className = on ? 'w-2 h-2 rounded-full bg-slate-950 animate-pulse' : 'w-2 h-2 rounded-full bg-slate-500';
+          document.getElementById('store-open-label').textContent = on ? 'BUKA' : 'TUTUP';
+        }).catch(function () {});
+    });
+  }
+
+  // Helper render QR PODPAY dengan logo B&W baked langsung di atas canvas (gaya WhatsApp)
+  function renderPodpayQr(box, url, sizePx) {
+    if (!box || !url || typeof QRCode === 'undefined') return;
+    box.innerHTML = '';
+    new QRCode(box, { text: url, width: sizePx, height: sizePx, correctLevel: QRCode.CorrectLevel.H });
+    setTimeout(function () {
+      var canvas = box.querySelector('canvas');
+      if (!canvas) return;
+      var ctx = canvas.getContext('2d');
+      var img = new Image();
+      img.onload = function () {
+        var sz = Math.round(canvas.width * 0.24);
+        var x = Math.round((canvas.width - sz) / 2);
+        var y = Math.round((canvas.height - sz) / 2);
+        ctx.drawImage(img, x, y, sz, sz);
+        var dataImg = box.querySelector('img');
+        if (dataImg) dataImg.src = canvas.toDataURL('image/png');
+      };
+      img.src = '/static/qr-logo-bw.png?v=3';
+    }, 60);
+  }
+
+  // Render QR Walk-in aktif + seluruh QR Order POD-Delivery di Tab Order
+  var qrBox = document.getElementById('qr-customer-box');
+  if (qrBox) renderPodpayQr(qrBox, qrBox.getAttribute('data-url') || '', 220);
+  document.querySelectorAll('.pod-delivery-qr[data-qr-url]').forEach(function (el) {
+    renderPodpayQr(el, el.getAttribute('data-qr-url') || '', 180);
+  });
+
+  // Kontrol Suara Coin-Bell PODPAY (Web Audio API)
+  var soundToggle = document.getElementById('sound-toggle-btn');
+  var soundTest = document.getElementById('sound-test-btn');
+  function syncSoundBtn() {
+    if (!soundToggle || !window.PODPAYSound) return;
+    var on = window.PODPAYSound.isEnabled ? window.PODPAYSound.isEnabled() : true;
+    soundToggle.textContent = on ? '🔔 Suara ON' : '🔕 Suara OFF';
+    soundToggle.classList.toggle('text-emerald-300', on);
+    soundToggle.classList.toggle('text-slate-400', !on);
+  }
+  syncSoundBtn();
+  if (soundToggle) {
+    soundToggle.addEventListener('click', function () {
+      if (window.PODPAYSound && window.PODPAYSound.toggle) {
+        window.PODPAYSound.toggle();
+        syncSoundBtn();
+      }
+    });
+  }
+  if (soundTest) {
+    soundTest.addEventListener('click', function () {
+      if (window.PODPAYSound) {
+        if (window.PODPAYSound.playCoinBell) window.PODPAYSound.playCoinBell();
+        if (window.PODPAYSound.showPopup) window.PODPAYSound.showPopup('Tes Suara PODPAY', 'Suara Coin-Bell aktif untuk order masuk & Handshake sukses.', { duration: 3500 });
+      }
+    });
+  }
+
+  // Auto-confirm Walk-in QR via /api/merchant/orders/live-status
+  var watchedWalkinIds = [{% if result %}{{ result.order.id }},{% endif %}{% for o in pending_orders %}{{ o.id }},{% endfor %}];
+  var confirmedWalkinSeen = {};
+  if (watchedWalkinIds.length > 0) {
+    setInterval(function () {
+      fetch('/api/merchant/orders/live-status?ids=' + encodeURIComponent(watchedWalkinIds.join(',')), { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (!d || !d.watched) return;
+          d.watched.forEach(function (w) {
+            if (w.handshake_status === 'CONFIRMED_MINTED' && !confirmedWalkinSeen[w.id]) {
+              confirmedWalkinSeen[w.id] = true;
+              if (window.PODPAYSound) {
+                window.PODPAYSound.notifySuccess('Handshake 2 Sukses!', 'Order ' + w.order_id + ' terkonfirmasi · Masuk +' + w.merchant_pod + ' POD', { badge: '+' + w.merchant_pod + ' POD', duration: 6000 });
+              }
+              var activeCard = document.getElementById('active-qr-card');
+              if (activeCard && String(activeCard.getAttribute('data-order-id')) === String(w.id)) {
+                activeCard.innerHTML = '<div class="py-6 space-y-2"><p class="text-3xl">✅</p><p class="text-base font-extrabold text-emerald-700">Handshake Sukses · Order Selesai!</p><p class="text-xs text-slate-600">Masuk <strong>+' + w.merchant_pod + ' POD</strong> ke saldo warung.</p></div>';
+              }
+            }
+          });
+        }).catch(function () {});
+    }, 5000);
+  }
+
+  // Real-time Auto-Sync Order POD-Delivery tiap 4 detik + langsung cek saat layar HP dibuka (anti-cache Chrome!)
+  var merchOrderSig = [{% for o in delivery_orders %}'{{ o.id }}:{{ o.status }}:{{ o.courier_name or "" }}',{% endfor %}].join('|');
+  var knownPending = {{ delivery_orders | selectattr('status', 'equalto', 'PENDING_MERCHANT') | list | length }};
+  var merchSyncBusy = false;
+  function syncMerchantOrders() {
+    if (merchSyncBusy) return;
+    var ae = document.activeElement;
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
+    merchSyncBusy = true;
+    fetch('/api/merchant/delivery-orders?_=' + Date.now(), { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (!d || !d.orders) return;
+        var nextSig = d.orders.map(function (o) { return o.id + ':' + o.status + ':' + (o.courier_name || ''); }).join('|');
+        var pend = d.orders.filter(function (o) { return o.status === 'PENDING_MERCHANT'; }).length;
+        if (nextSig !== merchOrderSig) {
+          var isNew = pend > knownPending;
+          merchOrderSig = nextSig;
+          knownPending = pend;
+          if (window.PODPAYSound) {
+            if (window.PODPAYSound.playCoinBell) window.PODPAYSound.playCoinBell();
+            if (window.PODPAYSound.showPopup) {
+              window.PODPAYSound.showPopup(
+                isNew ? 'Order Baru Masuk!' : 'Status Order Diperbarui!',
+                isNew ? 'Ada pesanan POD-Delivery baru menunggu konfirmasi warung.' : 'Order selesai / status kurir diperbarui real-time.',
+                { duration: 5000 }
+              );
+            }
+          }
+          setTimeout(function () { window.location.reload(); }, 900);
+        }
+      }).catch(function () {}).finally(function () { merchSyncBusy = false; });
+  }
+  setInterval(syncMerchantOrders, 4000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) syncMerchantOrders(); });
+  window.addEventListener('focus', syncMerchantOrders);
+
+  // Copy Referral Link
+  document.querySelectorAll('.copy-ref-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var el = document.getElementById(btn.getAttribute('data-copy-target'));
+      if (!el) return;
+      navigator.clipboard && navigator.clipboard.writeText(el.value).then(function () {
+        var s = document.getElementById('copy-status-{{ current_user.id }}');
+        if (s) { s.textContent = 'Link undangan tersalin.'; setTimeout(function () { s.textContent = ''; }, 2000); }
       });
     });
-    if (walkinNote) walkinNote.classList.toggle("hidden", !walkin);
-  }
-  if (modeSel) { modeSel.addEventListener("change", syncMode); syncMode(); }
-
-  // Countdown Dynamic PIN walk-in (30 menit) dari expires_at server (UTC ISO).
-  var cd = document.getElementById("pin-countdown");
-  if (cd && cd.getAttribute("data-expires-at")) {
-    var target = new Date(cd.getAttribute("data-expires-at")).getTime();
-    function tick() {
-      var diff = Math.max(0, target - Date.now());
-      var m = Math.floor(diff / 60000), s = Math.floor((diff % 60000) / 1000);
-      cd.textContent = m + ":" + (s < 10 ? "0" : "") + s;
-      if (diff <= 0) { cd.textContent = "EXPIRED"; }
-    }
-    tick(); setInterval(tick, 1000);
-  }
-
-  // =========================================================================
-  // Live Auto-Confirm, Auto-Close QR, Suara Koin Khas PODPAY & Notifikasi
-  // =========================================================================
-  var soundBtn = document.getElementById("sound-toggle-btn");
-  var testBtn = document.getElementById("sound-test-btn");
-  var pollIndicator = document.getElementById("live-poll-indicator");
-  var podSound = window.PODPAYSound;
-
-  function renderSoundBtn() {
-    if (!soundBtn || !podSound) return;
-    if (podSound.isEnabled()) {
-      soundBtn.textContent = "🔔 Suara Koin POD: Aktif";
-      soundBtn.className = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition";
-    } else {
-      soundBtn.textContent = "🔕 Suara Koin POD: Mati";
-      soundBtn.className = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full font-semibold bg-slate-100 text-slate-600 border border-slate-200 hover:bg-slate-200 transition";
-    }
-  }
-  renderSoundBtn();
-
-  if (soundBtn && podSound) {
-    soundBtn.addEventListener("click", function () {
-      podSound.setEnabled(!podSound.isEnabled());
-      renderSoundBtn();
-    });
-  }
-
-  function fmtIdr(n) {
-    return Number(n || 0).toLocaleString("id-ID");
-  }
-
-  if (testBtn && podSound) {
-    testBtn.addEventListener("click", function () {
-      podSound.setEnabled(true);
-      renderSoundBtn();
-      podSound.playCoinBell(true);
-      podSound.showPopup(
-        "Handshake Sukses!",
-        "Order Rp50.000 terkonfirmasi · Masuk +12 POD ke toko",
-        { badge: "+12 POD" }
-      );
-      podSound.sendNotification(
-        "PODPAY — Handshake Sukses!",
-        "Masuk +12 POD ke akun toko Anda."
-      );
-    });
-  }
-
-  // Kumpulkan semua order pending yang perlu dipantau secara live
-  var hasilEl = document.getElementById("hasil-pod");
-  var openOrderId = (hasilEl && hasilEl.getAttribute("data-status") === "AWAITING_HANDSHAKE")
-    ? parseInt(hasilEl.getAttribute("data-order-id") || "0", 10)
-    : 0;
-  var pendingSec = document.getElementById("pending-orders");
-  var pendingIds = [];
-  if (pendingSec && pendingSec.getAttribute("data-pending-ids")) {
-    pendingSec.getAttribute("data-pending-ids").split(",").forEach(function (s) {
-      var n = parseInt(s.trim(), 10);
-      if (n > 0) pendingIds.push(n);
-    });
-  }
-  if (openOrderId > 0 && pendingIds.indexOf(openOrderId) === -1) {
-    pendingIds.push(openOrderId);
-  }
-
-  var handledIds = {};
-  var pollTimer = null;
-
-  function showConfirmedAndAutoClose(item) {
-    if (podSound) {
-      podSound.notifySuccess(
-        "Handshake Sukses!",
-        "Blok #" + item.block_number + " · Rp" + fmtIdr(item.amount_idr) + " terkonfirmasi",
-        { badge: "+" + item.merchant_pod + " POD", duration: 5500 }
-      );
-    }
-
-    var secs = 4;
-    if (hasilEl && openOrderId === item.id) {
-      hasilEl.innerHTML =
-        '<div class="text-center py-6 space-y-2">' +
-          '<p class="text-emerald-700 font-extrabold text-lg">✓ Order #' + item.block_number + ' Selesai (+' + item.merchant_pod + ' POD)</p>' +
-          '<p class="text-xs text-slate-500">Menutup layar QR otomatis dalam <strong id="autoclose-sec">' + secs + '</strong> detik...</p>' +
-          '<a href="/merchant" class="inline-block mt-1 bg-slate-900 hover:bg-slate-700 text-white text-xs font-bold px-4 py-2 rounded-xl">Tutup Sekarang</a>' +
-        '</div>';
-    }
-    var secEl = document.getElementById("autoclose-sec");
-    var cdTimer = setInterval(function () {
-      secs -= 1;
-      if (secEl) secEl.textContent = String(Math.max(0, secs));
-      if (secs <= 0) {
-        clearInterval(cdTimer);
-        window.location.href = "/merchant";
-      }
-    }, 1000);
-  }
-
-  function showExpiredAndAutoClose(item) {
-    var secs = 4;
-    var html =
-      '<div class="bg-amber-50 border-2 border-amber-300 rounded-2xl p-5 text-center space-y-2">' +
-        '<h2 class="text-lg font-extrabold text-amber-900">Waktu Handshake Habis (EXPIRED)</h2>' +
-        '<p class="text-xs text-amber-800">Order ' + item.order_id + ' (Rp' + fmtIdr(item.amount_idr) + ') kedaluwarsa. Kuota harian Anda otomatis dikembalikan.</p>' +
-        '<p class="text-xs text-amber-700">Menyegarkan halaman dalam <strong id="autoclose-sec">' + secs + '</strong> detik...</p>' +
-        '<a href="/merchant" class="inline-block bg-slate-900 text-white text-xs font-bold px-4 py-2 rounded-xl">Kembali ke Kasir</a>' +
-      '</div>';
-    if (hasilEl && openOrderId === item.id) {
-      hasilEl.className = "";
-      hasilEl.innerHTML = html;
-      var secEl = document.getElementById("autoclose-sec");
-      var cdTimer = setInterval(function () {
-        secs -= 1;
-        if (secEl) secEl.textContent = String(Math.max(0, secs));
-        if (secs <= 0) {
-          clearInterval(cdTimer);
-          window.location.href = "/merchant";
-        }
-      }, 1000);
-    } else {
-      window.location.href = "/merchant";
-    }
-  }
-
-  function pollPendingStatus() {
-    if (!pendingIds.length) return;
-    fetch("/api/merchant/orders/live-status?ids=" + encodeURIComponent(pendingIds.join(",")), {
-      credentials: "same-origin",
-      headers: { "Accept": "application/json" }
-    })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (data) {
-        if (!data || !Array.isArray(data.watched)) return;
-        for (var i = 0; i < data.watched.length; i++) {
-          var item = data.watched[i];
-          if (handledIds[item.id]) continue;
-          if (item.handshake_status === "CONFIRMED_MINTED") {
-            handledIds[item.id] = true;
-            if (pollTimer) clearInterval(pollTimer);
-            if (pollIndicator) pollIndicator.textContent = "✓ Handshake terkonfirmasi!";
-            showConfirmedAndAutoClose(item);
-            return;
-          }
-          if (item.handshake_status === "EXPIRED") {
-            handledIds[item.id] = true;
-            if (pollTimer) clearInterval(pollTimer);
-            if (pollIndicator) pollIndicator.textContent = "Order kedaluwarsa";
-            showExpiredAndAutoClose(item);
-            return;
-          }
-        }
-      })
-      .catch(function () {});
-  }
-
-  if (pendingIds.length > 0) {
-    if (pollIndicator) pollIndicator.textContent = "● Memantau status Handshake 2 otomatis...";
-    pollTimer = setInterval(pollPendingStatus, 3000);
-  }
-
-  // =========================================================================
-  // Auto-Deteksi Aplikasi Delivery Terinstall di HP Android (GoBiz/GrabMerchant/Shopee Partner)
-  // =========================================================================
-  function runAndroidAppDetection(forceSync) {
-    if (!window.PODPAYAndroid || typeof window.PODPAYAndroid.getInstalledDeliveryApps !== "function") {
-      return;
-    }
-    var banner = document.getElementById("app-detect-banner");
-    var rescanBtn = document.getElementById("rescan-apps-btn");
-    if (rescanBtn) rescanBtn.classList.remove("hidden");
-
-    var result = null;
-    try {
-      result = JSON.parse(window.PODPAYAndroid.getInstalledDeliveryApps("merchant"));
-    } catch (e) {
-      return;
-    }
-    if (!result || !result.apps) return;
-
-    var detectedPlatforms = [];
-    var installedNames = [];
-    Object.keys(result.apps).forEach(function (plat) {
-      var info = result.apps[plat] || {};
-      var card = document.querySelector('[data-integration-card="' + plat + '"]');
-      var badge = document.querySelector('[data-detect-badge="' + plat + '"]');
-      if (info.installed) {
-        detectedPlatforms.push(plat);
-        installedNames.push(info.app_name || plat);
-        if (badge) {
-          badge.classList.remove("hidden");
-          badge.className = "text-[11px] font-bold mt-2 text-emerald-700";
-          badge.textContent = "✓ Terpasang di HP ini (" + (info.app_name || plat) + ")";
-        }
-      } else {
-        if (badge) {
-          badge.classList.remove("hidden");
-          badge.className = "text-[11px] font-bold mt-2 text-slate-400";
-          badge.textContent = "✗ Tidak terpasang di HP ini (" + (info.app_name || plat) + ")";
-        }
-        if (card) {
-          card.classList.add("opacity-60");
-          var cb = card.querySelector('input[type="checkbox"]');
-          var submitBtn = card.querySelector('button[type="submit"]');
-          if (cb) { cb.checked = false; cb.disabled = true; }
-          if (submitBtn) {
-            submitBtn.disabled = true;
-            submitBtn.textContent = "Tidak Terpasang di HP";
-            submitBtn.className = "w-full mt-3 bg-slate-300 text-slate-600 text-sm font-bold rounded-xl py-2.5 cursor-not-allowed";
-          }
-        }
-      }
-    });
-
-    if (banner) {
-      if (installedNames.length > 0) {
-        banner.className = "mt-3 text-xs rounded-xl px-3.5 py-2.5 bg-emerald-50 border border-emerald-200 text-emerald-800";
-        banner.innerHTML = "<strong>📱 Auto-Deteksi HP Aktif:</strong> Terpasang <strong>" + installedNames.join(", ") + "</strong>. Platform lain yang tidak terpasang di HP otomatis dinonaktifkan.";
-      } else {
-        banner.className = "mt-3 text-xs rounded-xl px-3.5 py-2.5 bg-amber-50 border border-amber-200 text-amber-800";
-        banner.innerHTML = "<strong>📱 Auto-Deteksi HP Aktif:</strong> Belum ditemukan aplikasi GoBiz, GrabMerchant, atau Shopee Partner di HP ini. Mode <strong>Walk-In</strong> tetap bisa dipakai kapan saja.";
-      }
-    }
-
-    var syncKey = "podpay_merchant_apps_synced_" + detectedPlatforms.sort().join(",");
-    if (forceSync || sessionStorage.getItem(syncKey) !== "1") {
-      fetch("/api/merchant/integrations/sync-detected", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ detected_platforms: detectedPlatforms })
-      })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (data) {
-          sessionStorage.setItem(syncKey, "1");
-          if (data && data.changed) {
-            window.location.reload();
-          } else if (forceSync && window.PODPAYSound && window.PODPAYSound.showPopup) {
-            window.PODPAYSound.showPopup(
-              "Pemindaian HP Selesai",
-              installedNames.length ? "Terdeteksi: " + installedNames.join(", ") : "Tidak ada app delivery terpasang",
-              { duration: 3500 }
-            );
-          }
-        })
-        .catch(function () {});
-    }
-  }
-
-  var rescanBtnEl = document.getElementById("rescan-apps-btn");
-  if (rescanBtnEl) {
-    rescanBtnEl.addEventListener("click", function () { runAndroidAppDetection(true); });
-  }
-  runAndroidAppDetection(false);
+  });
 })();
 </script>
 {% endblock %}

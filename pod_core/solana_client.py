@@ -26,10 +26,28 @@ from .database import BASE_DIR
 
 # SPL Memo Program v2 (terverifikasi dari dokumentasi Solana).
 MEMO_PROGRAM_ID = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
+ASSOCIATED_TOKEN_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+TOKEN_PROGRAM_ID_STR = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+SYSTEM_PROGRAM_ID_STR = "11111111111111111111111111111111"
 DEFAULT_RPC_URL = "https://api.devnet.solana.com"
 DEFAULT_KEYPAIR_PATH = BASE_DIR / "devnet_keypair.json"
+DEFAULT_MINT_INFO_PATH = BASE_DIR / "data" / "pod_devnet_mint.json"
 
 VALID_MODES = ("auto", "offline", "simulated", "devnet")
+
+
+def load_devnet_mint_info(mint_info_path: str | Path | None = None) -> dict | None:
+    """Muat info publik SPL Token $POD Devnet (None bila belum di-deploy)."""
+    path = Path(mint_info_path) if mint_info_path is not None else DEFAULT_MINT_INFO_PATH
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("mint_address"):
+            return data
+    except Exception:
+        pass
+    return None
 
 
 def simulated_signature(pod_hash: str) -> str:
@@ -88,9 +106,13 @@ class SolanaProofClient:
         keypair_path: str | Path | None = None,
         rpc_url: str | None = None,
         mode: str | None = None,
+        mint_info_path: str | Path | None = None,
     ) -> None:
         self.keypair_path = (
             Path(keypair_path) if keypair_path is not None else DEFAULT_KEYPAIR_PATH
+        )
+        self.mint_info_path = (
+            Path(mint_info_path) if mint_info_path is not None else DEFAULT_MINT_INFO_PATH
         )
         self.rpc_url = rpc_url or os.getenv("POD_SOLANA_RPC_URL", DEFAULT_RPC_URL)
         raw_mode = (mode or os.getenv("POD_SOLANA_MODE", "auto")).strip().lower()
@@ -101,6 +123,10 @@ class SolanaProofClient:
     @property
     def wallet_address(self) -> str:
         return str(self.keypair.pubkey())
+
+    @property
+    def token_mint_info(self) -> dict | None:
+        return load_devnet_mint_info(self.mint_info_path)
 
     # -- kompatibilitas antar bentuk respons solana-py ---------------------
     @staticmethod
@@ -127,14 +153,83 @@ class SolanaProofClient:
             )
         return f"PoD Protocol|{platform}|{clean_order}|Rp{amount_idr}|hash:{pod_hash[:24]}"
 
+    def _build_spl_mint_instructions(self, recipients: list[dict] | None) -> list:
+        """Bangun instruksi CreateATAIdempotent + MintTo untuk tiap penerima $POD di Devnet."""
+        if not recipients:
+            return []
+        mint_info = self.token_mint_info
+        if not mint_info or not mint_info.get("mint_address"):
+            return []
+        try:
+            from solders.instruction import AccountMeta, Instruction
+            from solders.pubkey import Pubkey
+            from spl.token.instructions import MintToParams, get_associated_token_address, mint_to
+
+            mint_pk = Pubkey.from_string(mint_info["mint_address"])
+            token_prog = Pubkey.from_string(TOKEN_PROGRAM_ID_STR)
+            ata_prog = Pubkey.from_string(ASSOCIATED_TOKEN_PROGRAM_ID)
+            sys_prog = Pubkey.from_string(SYSTEM_PROGRAM_ID_STR)
+            decimals = int(mint_info.get("decimals", 6))
+            scale = 10 ** decimals
+            payer = self.keypair.pubkey()
+
+            # Gabungkan nominal jika 1 wallet muncul lebih dari sekali
+            merged: dict[str, int] = {}
+            for item in recipients:
+                w = str((item or {}).get("wallet") or "").strip()
+                amt = int((item or {}).get("token_amount") or 0)
+                if not w or amt <= 0:
+                    continue
+                try:
+                    Pubkey.from_string(w)
+                except Exception:
+                    continue
+                merged[w] = merged.get(w, 0) + amt
+
+            ixs = []
+            for wallet_str, pod_amt in merged.items():
+                owner_pk = Pubkey.from_string(wallet_str)
+                ata_pk = get_associated_token_address(owner_pk, mint_pk)
+                # CreateAssociatedTokenAccountIdempotent (instruction byte = 1)
+                ixs.append(
+                    Instruction(
+                        ata_prog,
+                        bytes([1]),
+                        [
+                            AccountMeta(payer, is_signer=True, is_writable=True),
+                            AccountMeta(ata_pk, is_signer=False, is_writable=True),
+                            AccountMeta(owner_pk, is_signer=False, is_writable=False),
+                            AccountMeta(mint_pk, is_signer=False, is_writable=False),
+                            AccountMeta(sys_prog, is_signer=False, is_writable=False),
+                            AccountMeta(token_prog, is_signer=False, is_writable=False),
+                        ],
+                    )
+                )
+                ixs.append(
+                    mint_to(
+                        MintToParams(
+                            program_id=token_prog,
+                            mint=mint_pk,
+                            dest=ata_pk,
+                            mint_authority=payer,
+                            amount=pod_amt * scale,
+                        )
+                    )
+                )
+            return ixs
+        except Exception:
+            return []
+
     def record_pod_memo(
         self, *, pod_hash: str, platform: str, order_id: str, amount_idr: int,
         tx_mode: str | None = None, block_number: int | None = None,
+        recipients: list[dict] | None = None,
     ) -> dict:
-        """Catat bukti PoD. Mengembalikan dict berisi tx_sig + mode.
+        """Catat bukti PoD (+ mint SPL Token $POD asli jika mint Devnet sudah deploy).
 
-        Tidak pernah menaikkan exception: kegagalan jaringan apa pun
-        menghasilkan ``mode="simulated"``.
+        Tidak pernah menaikkan exception: jika mint SPL gagal (mis. saldo SOL tidak cukup
+        untuk rent ATA), otomatis fallback ke Memo-only on-chain; jika Devnet gagal,
+        fallback ke ``mode="simulated"``.
         """
         memo = self.build_memo_text(
             pod_hash, platform, order_id, amount_idr,
@@ -153,23 +248,41 @@ class SolanaProofClient:
             from solders.transaction import Transaction
 
             client = self._rpc()
-            latest = self._unwrap(client.get_latest_blockhash())
-            blockhash = getattr(latest, "blockhash", latest)
-            if not isinstance(blockhash, Hash):
-                blockhash = Hash.from_string(str(blockhash))
-
             memo_ix = Instruction(
                 Pubkey.from_string(MEMO_PROGRAM_ID),
                 memo.encode("utf-8"),
                 [AccountMeta(self.keypair.pubkey(), is_signer=True, is_writable=False)],
             )
+
+            # Coba 1 transaksi atomik: Memo + SPL MintTo ke wallet user Devnet
+            mint_ixs = self._build_spl_mint_instructions(recipients)
+            if mint_ixs:
+                try:
+                    latest = self._unwrap(client.get_latest_blockhash())
+                    blockhash = getattr(latest, "blockhash", latest)
+                    if not isinstance(blockhash, Hash):
+                        blockhash = Hash.from_string(str(blockhash))
+                    message = Message.new_with_blockhash(
+                        [memo_ix, *mint_ixs], self.keypair.pubkey(), blockhash
+                    )
+                    tx = Transaction([self.keypair], message, blockhash)
+                    resp = client.send_transaction(tx)
+                    tx_sig = str(self._unwrap(resp))
+                    return {**base, "tx_sig": tx_sig, "mode": "devnet", "spl_minted": True}
+                except Exception:
+                    pass  # fallback ke Memo-only di bawah
+
+            latest = self._unwrap(client.get_latest_blockhash())
+            blockhash = getattr(latest, "blockhash", latest)
+            if not isinstance(blockhash, Hash):
+                blockhash = Hash.from_string(str(blockhash))
             message = Message.new_with_blockhash(
                 [memo_ix], self.keypair.pubkey(), blockhash
             )
             tx = Transaction([self.keypair], message, blockhash)
             resp = client.send_transaction(tx)
             tx_sig = str(self._unwrap(resp))
-            return {**base, "tx_sig": tx_sig, "mode": "devnet"}
+            return {**base, "tx_sig": tx_sig, "mode": "devnet", "spl_minted": False}
         except Exception as exc:  # lambat / 429 / saldo 0 / RPC down -> simulasi
             return {
                 **base,
@@ -177,6 +290,44 @@ class SolanaProofClient:
                 "mode": "simulated",
                 "error": str(exc)[:300],
             }
+
+    def mint_to_wallet(self, recipient_wallet: str, amount_pod: int, memo_text: str = "") -> dict:
+        """Mint tambahan SPL Token $POD ke satu wallet (mis. bagian Kurir saat klaim setelah CONFIRMED)."""
+        if self.mode in ("offline", "simulated") or int(amount_pod or 0) <= 0:
+            return {"ok": False, "mode": "simulated"}
+        mint_ixs = self._build_spl_mint_instructions(
+            [{"wallet": recipient_wallet, "token_amount": int(amount_pod)}]
+        )
+        if not mint_ixs:
+            return {"ok": False, "mode": "not_deployed"}
+        try:
+            from solders.hash import Hash
+            from solders.instruction import AccountMeta, Instruction
+            from solders.message import Message
+            from solders.pubkey import Pubkey
+            from solders.transaction import Transaction
+
+            ixs = list(mint_ixs)
+            if memo_text:
+                ixs.insert(
+                    0,
+                    Instruction(
+                        Pubkey.from_string(MEMO_PROGRAM_ID),
+                        memo_text[:180].encode("utf-8"),
+                        [AccountMeta(self.keypair.pubkey(), is_signer=True, is_writable=False)],
+                    ),
+                )
+            client = self._rpc()
+            latest = self._unwrap(client.get_latest_blockhash())
+            blockhash = getattr(latest, "blockhash", latest)
+            if not isinstance(blockhash, Hash):
+                blockhash = Hash.from_string(str(blockhash))
+            message = Message.new_with_blockhash(ixs, self.keypair.pubkey(), blockhash)
+            tx = Transaction([self.keypair], message, blockhash)
+            tx_sig = str(self._unwrap(client.send_transaction(tx)))
+            return {"ok": True, "tx_sig": tx_sig, "mode": "devnet"}
+        except Exception as exc:
+            return {"ok": False, "mode": "simulated", "error": str(exc)[:200]}
 
     # Alias deskriptif untuk Fase berikutnya.
     record_pod_proof = record_pod_memo

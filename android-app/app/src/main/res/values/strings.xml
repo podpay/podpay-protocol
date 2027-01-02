@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">PODPAY</string>
     <string name="offline_title">Koneksi Internet Terputus</string>
     <string name="offline_desc">Pastikan HP terhubung ke internet lalu coba muat ulang PODPAY.</string>
     <string name="retry_button">Coba Lagi</string>

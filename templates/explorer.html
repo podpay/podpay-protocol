@@ -52,6 +52,32 @@
       </div>
     </section>
 
+    <!-- Kontrak SPL Token $POD di Solana Devnet -->
+    <section class="bg-slate-900 border border-indigo-500/30 rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+      <div class="space-y-1 min-w-0">
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-400/30">Solana Devnet</span>
+          <h2 class="font-extrabold text-sm text-white">Token SPL $POD &amp; Authority On-Chain</h2>
+        </div>
+        {% if solana_token and solana_token.mint_address %}
+        <p class="text-xs text-slate-300 break-all">
+          CA Token <strong>$POD</strong>: <code class="font-mono text-emerald-300">{{ solana_token.mint_address }}</code>
+          · Desimal {{ solana_token.decimals }} · Freeze Authority: <strong class="text-emerald-400">REVOKED</strong>
+        </p>
+        {% else %}
+        <p class="text-xs text-slate-400 break-all">
+          Authority Wallet: <code class="font-mono text-slate-200">{{ solana_wallet }}</code> · SPL Token $POD siap deploy di Devnet.
+        </p>
+        {% endif %}
+      </div>
+      <div class="flex flex-wrap gap-2 shrink-0 text-xs font-bold">
+        {% if solana_token and solana_token.solscan_token_url %}
+        <a href="{{ solana_token.solscan_token_url }}" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold">Lihat Token $POD di Solscan ↗</a>
+        {% endif %}
+        <a href="https://solscan.io/account/{{ solana_wallet }}?cluster=devnet" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200">Wallet Authority ↗</a>
+      </div>
+    </section>
+
     <!-- Pencarian & Filter Blok -->
     <section class="flex flex-wrap gap-2 items-center">
       <input id="explorer-search" type="search" placeholder="Cari blok (#), order ID, hash, platform, atau handle..." class="flex-1 min-w-[220px] bg-slate-900 border border-slate-700 text-slate-100 placeholder-slate-500 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />

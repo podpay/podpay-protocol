@@ -11,6 +11,7 @@
       {% if current_user %}
       <a href="{{ '/' + current_user.role if current_user.role != 'customer' else '/customer' }}" class="hidden sm:inline px-2.5 py-1.5 rounded-full bg-indigo-50 text-indigo-700">Ruang Kerja: {{ current_user.role | capitalize }}</a>
       {% endif %}
+      <a href="/paper" class="px-3 py-1.5 rounded-full bg-emerald-50 text-emerald-700 hover:bg-emerald-100 whitespace-nowrap">📘 Paper</a>
       <a href="/explorer" class="px-3 py-1.5 rounded-full bg-slate-900 text-white hover:bg-slate-700 whitespace-nowrap">PODPAY Scan</a>
       {% if current_user %}
       <span class="text-xs text-slate-600">@{{ current_user.handle }} · {{ current_user.role }}</span>
