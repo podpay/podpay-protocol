@@ -430,19 +430,26 @@
                class="col-span-2 flex items-center justify-center gap-1 py-3 px-3 rounded-2xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs">💬 WA Pembeli</a>
             {% endif %}
           </div>
+          {% if ad.is_qris_paid %}
+          <div class="rounded-2xl bg-emerald-500/15 border border-emerald-400/35 p-3.5 text-xs text-emerald-200 space-y-1">
+            <p class="text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">✅ LUNAS QRIS · Serahkan Langsung ke Pembeli</p>
+            <p>Pembeli sudah lunas via QRIS Midtrans. Setelah pesanan diserahkan, minta pembeli tekan <strong>1× tombol "Pesanan Diterima &amp; Klaim $POD"</strong> di HP-nya — ongkir + bonus $POD Kurir langsung cair!</p>
+          </div>
+          {% else %}
           <div class="rounded-2xl bg-indigo-500/15 border border-indigo-400/35 p-3.5 space-y-3">
             <div class="flex items-center justify-between gap-2">
               <div>
-                <p class="text-[10px] font-extrabold uppercase text-indigo-300">QR &amp; PIN Terima (Handshake 2)</p>
-                <p class="text-xs text-slate-300 mt-0.5">Minta pembeli scan QR di bawah atau sebutkan PIN.</p>
+                <p class="text-[10px] font-extrabold uppercase text-indigo-300">QR &amp; PIN Terima COD (Handshake 2)</p>
+                <p class="text-xs text-slate-300 mt-0.5">Terima tunai COD, lalu minta pembeli scan QR di bawah atau sebutkan PIN.</p>
               </div>
               <span class="text-2xl font-extrabold font-mono tracking-widest text-white bg-slate-950/80 px-3 py-1.5 rounded-xl border border-indigo-400/40 shrink-0">{{ ad.delivery_pin }}</span>
             </div>
             <div class="flex flex-col items-center bg-white rounded-2xl p-3 shadow-inner">
               <div class="pod-delivery-qr inline-block" data-qr-url="https://podpay.id/delivery-scan/confirm/{{ ad.id }}?pin={{ ad.delivery_pin }}"></div>
-              <p class="text-[10px] font-bold text-slate-600 mt-2">📷 Scan oleh Pembeli untuk Selesaikan &amp; Klaim $POD</p>
+              <p class="text-[10px] font-bold text-slate-600 mt-2">📷 Scan oleh Pembeli COD untuk Selesaikan &amp; Klaim $POD</p>
             </div>
           </div>
+          {% endif %}
           {% endif %}
         </div>
       </div>
@@ -1063,7 +1070,7 @@
   function syncCourierState() {
     if (courierSyncBusy) return;
     var ae = document.activeElement;
-    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
+    if (ae && !ae.readOnly && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
     courierSyncBusy = true;
     fetch('/api/courier/bursa?_=' + Date.now(), { credentials: 'same-origin', cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })

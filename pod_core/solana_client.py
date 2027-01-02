@@ -93,9 +93,14 @@ def load_or_create_keypair(keypair_path: str | Path | None = None):
 
     keypair = Keypair()  # generate acak (API solders 0.26: Keypair(), bukan .generate())
     path.parent.mkdir(parents=True, exist_ok=True)
-    # to_json() menghasilkan string JSON ala solana-keygen: [64 byte int].
-    path.write_text(keypair.to_json(), encoding="utf-8")
-    return keypair
+    # Tulis atomik dengan O_CREAT|O_EXCL agar multi-worker tidak menimpa keypair & izin ketat 0o600
+    try:
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(keypair.to_json())
+        return keypair
+    except FileExistsError:
+        return load_or_create_keypair(path)
 
 
 class SolanaProofClient:
@@ -133,6 +138,23 @@ class SolanaProofClient:
     def _unwrap(resp):
         value = getattr(resp, "value", resp)
         return value
+
+    @classmethod
+    def _extract_valid_tx_sig(cls, resp) -> str:
+        """Pastikan respons RPC benar-benar signature Solana valid, bukan error object."""
+        val = cls._unwrap(resp)
+        if isinstance(val, dict) and ("error" in val or "message" in val):
+            raise RuntimeError(f"RPC error: {val}")
+        sig = str(val or "").strip()
+        if not sig or len(sig) < 43 or any(ch.isspace() for ch in sig) or sig.startswith("{"):
+            raise RuntimeError(f"Signature RPC tidak valid: {sig[:120]}")
+        try:
+            from solders.signature import Signature
+
+            Signature.from_string(sig)
+        except Exception as exc:
+            raise RuntimeError(f"Signature RPC gagal verifikasi base58: {sig[:80]}") from exc
+        return sig
 
     def _rpc(self):
         if self._rpc_client is None:
@@ -256,6 +278,7 @@ class SolanaProofClient:
 
             # Coba 1 transaksi atomik: Memo + SPL MintTo ke wallet user Devnet
             mint_ixs = self._build_spl_mint_instructions(recipients)
+            spl_err = None
             if mint_ixs:
                 try:
                     latest = self._unwrap(client.get_latest_blockhash())
@@ -267,10 +290,10 @@ class SolanaProofClient:
                     )
                     tx = Transaction([self.keypair], message, blockhash)
                     resp = client.send_transaction(tx)
-                    tx_sig = str(self._unwrap(resp))
+                    tx_sig = self._extract_valid_tx_sig(resp)
                     return {**base, "tx_sig": tx_sig, "mode": "devnet", "spl_minted": True}
-                except Exception:
-                    pass  # fallback ke Memo-only di bawah
+                except Exception as exc_spl:
+                    spl_err = str(exc_spl)[:200]  # fallback ke Memo-only di bawah
 
             latest = self._unwrap(client.get_latest_blockhash())
             blockhash = getattr(latest, "blockhash", latest)
@@ -281,8 +304,11 @@ class SolanaProofClient:
             )
             tx = Transaction([self.keypair], message, blockhash)
             resp = client.send_transaction(tx)
-            tx_sig = str(self._unwrap(resp))
-            return {**base, "tx_sig": tx_sig, "mode": "devnet", "spl_minted": False}
+            tx_sig = self._extract_valid_tx_sig(resp)
+            out = {**base, "tx_sig": tx_sig, "mode": "devnet", "spl_minted": False}
+            if spl_err:
+                out["spl_error"] = spl_err
+            return out
         except Exception as exc:  # lambat / 429 / saldo 0 / RPC down -> simulasi
             return {
                 **base,
@@ -324,7 +350,7 @@ class SolanaProofClient:
                 blockhash = Hash.from_string(str(blockhash))
             message = Message.new_with_blockhash(ixs, self.keypair.pubkey(), blockhash)
             tx = Transaction([self.keypair], message, blockhash)
-            tx_sig = str(self._unwrap(client.send_transaction(tx)))
+            tx_sig = self._extract_valid_tx_sig(client.send_transaction(tx))
             return {"ok": True, "tx_sig": tx_sig, "mode": "devnet"}
         except Exception as exc:
             return {"ok": False, "mode": "simulated", "error": str(exc)[:200]}

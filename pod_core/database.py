@@ -18,7 +18,7 @@ from __future__ import annotations
 import hashlib
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -139,10 +139,11 @@ CREATE TABLE IF NOT EXISTS referral_rewards (
 
 ORDER_IDEMPOTENCY_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS order_idempotency_keys (
-    idempotency_key TEXT PRIMARY KEY,
+    idempotency_key TEXT    NOT NULL,
     merchant_id     INTEGER NOT NULL REFERENCES merchants(id),
     order_id        INTEGER,
-    created_at      TEXT    NOT NULL
+    created_at      TEXT    NOT NULL,
+    PRIMARY KEY (merchant_id, idempotency_key)
 );
 """
 
@@ -238,6 +239,7 @@ CREATE TABLE IF NOT EXISTS users (
     referred_by_user_id INTEGER REFERENCES users(id),
     password_hash    TEXT,
     recovery_code_hash TEXT,
+    session_version  INTEGER NOT NULL DEFAULT 1,
     created_at       TEXT    NOT NULL
 );
 """
@@ -287,6 +289,14 @@ CREATE TABLE IF NOT EXISTS delivery_orders (
     delivery_pin      TEXT    NOT NULL,
     pod_order_id      INTEGER REFERENCES pod_orders(id),
     cancelled_reason  TEXT    NOT NULL DEFAULT '',
+    payment_status    TEXT    NOT NULL DEFAULT 'UNPAID',
+    pg_provider       TEXT,
+    pg_transaction_id TEXT,
+    pg_qr_url         TEXT,
+    pg_qr_string      TEXT,
+    paid_at           TEXT,
+    refunded_at       TEXT,
+    failed_pin_attempts INTEGER NOT NULL DEFAULT 0,
     created_at        TEXT    NOT NULL,
     accepted_at       TEXT,
     picked_up_at      TEXT,
@@ -356,8 +366,15 @@ def utcnow_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+WIB_TZ = timezone(timedelta(hours=7))
+
+
 def today_utc() -> str:
     return datetime.now(timezone.utc).date().isoformat()
+
+
+def today_wib() -> str:
+    return datetime.now(WIB_TZ).date().isoformat()
 
 
 def default_db_path() -> Path:
@@ -365,12 +382,25 @@ def default_db_path() -> Path:
     return Path(env) if env else DEFAULT_DB_PATH
 
 
+_INITIALIZED_DBS: dict[tuple[str, bool], tuple[int, int]] = {}
+
+
+def reset_init_cache() -> None:
+    _INITIALIZED_DBS.clear()
+
+
 def connect(db_path: str | Path | None = None) -> sqlite3.Connection:
     path = Path(db_path) if db_path is not None else default_db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), timeout=10, isolation_level=None)
+    conn = sqlite3.connect(str(path), timeout=15, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 10000")
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
+    except sqlite3.OperationalError:
+        pass
     return conn
 
 
@@ -754,6 +784,33 @@ def _ensure_user_recovery_code_column(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE users ADD COLUMN recovery_code_hash TEXT")
 
 
+def _ensure_user_session_version_column(conn: sqlite3.Connection) -> None:
+    """Tambahkan kolom users.session_version agar ganti/reset password memutus sesi lama."""
+    if "session_version" not in _column_names(conn, "users"):
+        conn.execute("ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1")
+
+
+def _ensure_hardening_indexes(conn: sqlite3.Connection) -> None:
+    """Tambahkan unique index pengaman integritas data secara defensif (idempoten)."""
+    index_ddls = (
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_claims_order_role_unique ON claims (pod_order_id, role)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_pod_order_unique ON solana_outbox (pod_order_id)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_orders_pg_tx_unique "
+        "ON delivery_orders (pg_provider, pg_transaction_id) "
+        "WHERE pg_provider IS NOT NULL AND pg_transaction_id IS NOT NULL AND pg_transaction_id != ''",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_merchants_user_unique "
+        "ON merchants (user_id) WHERE user_id IS NOT NULL",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_referral_rewards_ref_order_unique "
+        "ON referral_rewards (referred_user_id, order_id)",
+    )
+    for ddl in index_ddls:
+        try:
+            conn.execute(ddl)
+        except sqlite3.IntegrityError:
+            # Data legacy memiliki duplikat; jangan matikan startup, cukup lewati index tersebut.
+            pass
+
+
 def _ensure_merchant_verification_columns(conn: sqlite3.Connection) -> None:
     """Tambahkan kolom verifikasi warung gratis pada tabel merchants (idempoten)."""
     cols = _column_names(conn, "merchants")
@@ -796,6 +853,23 @@ def _ensure_delivery_v2_columns(conn: sqlite3.Connection) -> None:
         if col not in ucols:
             conn.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
 
+    if "delivery_orders" in {
+        r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    }:
+        dcols = _column_names(conn, "delivery_orders")
+        for col, ddl in (
+            ("payment_status", "TEXT NOT NULL DEFAULT 'UNPAID'"),
+            ("pg_provider", "TEXT"),
+            ("pg_transaction_id", "TEXT"),
+            ("pg_qr_url", "TEXT"),
+            ("pg_qr_string", "TEXT"),
+            ("paid_at", "TEXT"),
+            ("refunded_at", "TEXT"),
+            ("failed_pin_attempts", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if col not in dcols:
+                conn.execute(f"ALTER TABLE delivery_orders ADD COLUMN {col} {ddl}")
+
 
 def _should_seed_demo(db_path: Path) -> bool:
     """Apakah init_db boleh men-seed merchant & akun demo bawaan.
@@ -813,9 +887,22 @@ def _should_seed_demo(db_path: Path) -> bool:
     return os.getenv("PODPAY_ENV", "").strip().lower() != "production"
 
 
-def init_db(db_path: str | Path | None = None) -> Path:
-    """Buat tabel bila belum ada, migrasi bila perlu, seed merchant & akun demo (bila aktif)."""
+def init_db(db_path: str | Path | None = None, *, force: bool = False) -> Path:
+    """Buat tabel bila belum ada, migrasi bila perlu, seed merchant & akun demo (bila aktif).
+
+    Menggunakan cache per file DB agar request runtime tidak mengulang DDL/migrasi berat setiap kali.
+    """
     path = Path(db_path) if db_path is not None else default_db_path()
+    seed_flag = _should_seed_demo(path)
+    cache_key = (str(path.resolve()), seed_flag)
+    if not force and cache_key in _INITIALIZED_DBS and path.exists():
+        try:
+            st = path.stat()
+            if st.st_size > 0 and _INITIALIZED_DBS[cache_key] == (st.st_ino, st.st_ctime_ns):
+                return path
+        except OSError:
+            pass
+
     conn = connect(path)
     try:
         conn.executescript(SCHEMA)
@@ -825,20 +912,22 @@ def init_db(db_path: str | Path | None = None) -> Path:
         _ensure_user_referral_column(conn)
         _ensure_user_password_hash_column(conn)
         _ensure_user_recovery_code_column(conn)
+        _ensure_user_session_version_column(conn)
         _ensure_claim_failed_pin_attempts_column(conn)
         _ensure_order_failed_pin_attempts_column(conn)
         _ensure_order_chain_sync_status_column(conn)
         _ensure_merchant_staking_split_columns(conn)
         _ensure_merchant_verification_columns(conn)
-        _ensure_delivery_v2_columns(conn)
         conn.executescript(DELIVERY_V2_TABLES_DDL)
+        _ensure_delivery_v2_columns(conn)
         if "user_id" in _column_names(conn, "claims"):
             conn.execute(USER_INDEX_DDL)
         _ensure_walkin_pin_unique_index(conn)
         _ensure_handshake_status_check_constraint(conn)
+        _ensure_hardening_indexes(conn)
         _init_supply_ledger(conn)
 
-        if _should_seed_demo(path):
+        if seed_flag:
             if conn.execute("SELECT COUNT(*) FROM merchants").fetchone()[0] == 0:
                 conn.execute(
                     """
@@ -853,7 +942,7 @@ def init_db(db_path: str | Path | None = None) -> Path:
                         DEFAULT_MERCHANT["saldo_staking_idr"],
                         DEFAULT_MERCHANT["saldo_staking_idr"],  # subsidi Genesis UMKM
                         DEFAULT_MERCHANT["kuota_harian_idr"],
-                        today_utc(),
+                        today_wib(),
                         utcnow_iso(),
                     ),
                 )
@@ -875,4 +964,10 @@ def init_db(db_path: str | Path | None = None) -> Path:
         _seed_announcements(conn)
     finally:
         conn.close()
+    try:
+        st = path.stat()
+        if st.st_size > 0:
+            _INITIALIZED_DBS[cache_key] = (st.st_ino, st.st_ctime_ns)
+    except OSError:
+        pass
     return path

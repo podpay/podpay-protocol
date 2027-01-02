@@ -118,7 +118,8 @@
               </span>
             </div>
             <p class="text-[11px] text-slate-400 mt-1">
-              {{ o.customer_name }} (@{{ o.customer_handle }}) · {{ '🛵 Antar Kurir' if o.fulfillment_type == 'DELIVERY' else '🛍️ Ambil Sendiri' }} · {{ '💵 COD' if o.payment_method == 'COD' else '📱 QRIS Warung' }}
+              {{ o.customer_name }} (@{{ o.customer_handle }}) · {{ '🛵 Antar Kurir' if o.fulfillment_type == 'DELIVERY' else '🛍️ Ambil Sendiri' }} ·
+              {% if o.payment_status == 'PAID' %}<strong class="text-emerald-400">✅ LUNAS QRIS</strong>{% else %}{{ '💵 COD' if o.payment_method == 'COD' else '📱 QRIS Warung' }}{% endif %}
             </p>
           </div>
           <span class="text-base font-extrabold text-emerald-400 tabular-nums shrink-0">Rp{{ o.subtotal_idr | idr }}</span>
@@ -137,31 +138,38 @@
           {% endif %}
         </div>
 
-        <!-- Info Kurir, PIN & QR Barcode Handshake (Logo B&W gaya WhatsApp seperti V1) -->
+        <!-- Info Kurir, PIN & QR Barcode Handshake (Hanya untuk COD & Jemput Kurir; QRIS Lunas Ambil Sendiri cukup 1-Klik di HP Pembeli!) -->
         {% if o.status in ('PREPARING', 'READY_FOR_PICKUP') %}
-        <div class="rounded-2xl bg-indigo-500/15 border border-indigo-400/35 p-3.5 space-y-3">
-          <div class="flex items-center justify-between gap-2">
-            <div>
-              {% if o.fulfillment_type == 'DELIVERY' %}
-              <p class="text-[10px] font-bold uppercase tracking-wider text-indigo-300">QR &amp; PIN Ambil Kurir (Handshake 1)</p>
-              <p class="text-xs text-slate-300 mt-0.5">{% if o.courier_name %}Kurir: <strong>{{ o.courier_name }}</strong>{% else %}Tunjukkan QR / PIN ke kurir saat ambil.{% endif %}</p>
-              {% else %}
-              <p class="text-[10px] font-bold uppercase tracking-wider text-indigo-300">QR &amp; PIN Terima Pembeli (Handshake 2)</p>
-              <p class="text-xs text-slate-300 mt-0.5">Pembeli cukup scan QR ini atau ketik PIN.</p>
-              {% endif %}
+          {% if o.fulfillment_type == 'PICKUP' and o.is_qris_paid %}
+          <div class="rounded-2xl bg-emerald-500/15 border border-emerald-400/35 p-3.5 text-xs text-emerald-200 space-y-1">
+            <p class="text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">✅ LUNAS QRIS · Tanpa Scan Barcode Kedua</p>
+            <p>Pembayaran sudah diverifikasi Midtrans. Serahkan makanan ke <strong>{{ o.customer_name }}</strong> — pembeli cukup tekan <strong>1× tombol "Pesanan Diterima &amp; Klaim $POD"</strong> di HP-nya.</p>
+          </div>
+          {% else %}
+          <div class="rounded-2xl bg-indigo-500/15 border border-indigo-400/35 p-3.5 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                {% if o.fulfillment_type == 'DELIVERY' %}
+                <p class="text-[10px] font-bold uppercase tracking-wider text-indigo-300">QR &amp; PIN Ambil Kurir (Handshake 1)</p>
+                <p class="text-xs text-slate-300 mt-0.5">{% if o.courier_name %}Kurir: <strong>{{ o.courier_name }}</strong>{% else %}Tunjukkan QR / PIN ke kurir saat ambil.{% endif %}</p>
+                {% else %}
+                <p class="text-[10px] font-bold uppercase tracking-wider text-indigo-300">QR &amp; PIN Terima Pembeli COD (Handshake 2)</p>
+                <p class="text-xs text-slate-300 mt-0.5">Pembeli COD cukup scan QR ini atau ketik PIN.</p>
+                {% endif %}
+              </div>
+              <span class="text-2xl font-extrabold font-mono tracking-widest text-white bg-slate-950/80 px-3 py-1.5 rounded-xl border border-indigo-400/40 shrink-0">
+                {{ o.pickup_pin if o.fulfillment_type == 'DELIVERY' else o.delivery_pin }}
+              </span>
             </div>
-            <span class="text-2xl font-extrabold font-mono tracking-widest text-white bg-slate-950/80 px-3 py-1.5 rounded-xl border border-indigo-400/40 shrink-0">
-              {{ o.pickup_pin if o.fulfillment_type == 'DELIVERY' else o.delivery_pin }}
-            </span>
+            <div class="flex flex-col items-center bg-white rounded-2xl p-3 shadow-inner">
+              <div class="pod-delivery-qr inline-block"
+                   data-qr-url="{% if o.fulfillment_type == 'DELIVERY' %}https://podpay.id/delivery-scan/pickup/{{ o.id }}?pin={{ o.pickup_pin }}{% else %}https://podpay.id/delivery-scan/confirm/{{ o.id }}?pin={{ o.delivery_pin }}{% endif %}"></div>
+              <p class="text-[10px] font-bold text-slate-600 mt-2">
+                {{ '📷 Scan oleh Kurir (Handshake 1)' if o.fulfillment_type == 'DELIVERY' else '📷 Scan oleh Pembeli COD (Handshake 2 · Klaim $POD)' }} · {{ o.order_code }}
+              </p>
+            </div>
           </div>
-          <div class="flex flex-col items-center bg-white rounded-2xl p-3 shadow-inner">
-            <div class="pod-delivery-qr inline-block"
-                 data-qr-url="{% if o.fulfillment_type == 'DELIVERY' %}https://podpay.id/delivery-scan/pickup/{{ o.id }}?pin={{ o.pickup_pin }}{% else %}https://podpay.id/delivery-scan/confirm/{{ o.id }}?pin={{ o.delivery_pin }}{% endif %}"></div>
-            <p class="text-[10px] font-bold text-slate-600 mt-2">
-              {{ '📷 Scan oleh Kurir (Handshake 1)' if o.fulfillment_type == 'DELIVERY' else '📷 Scan oleh Pembeli (Handshake 2 · Klaim $POD)' }} · {{ o.order_code }}
-            </p>
-          </div>
-        </div>
+          {% endif %}
         {% endif %}
 
         <!-- Action Buttons -->
@@ -673,7 +681,7 @@
   function syncMerchantOrders() {
     if (merchSyncBusy) return;
     var ae = document.activeElement;
-    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
+    if (ae && !ae.readOnly && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
     merchSyncBusy = true;
     fetch('/api/merchant/delivery-orders?_=' + Date.now(), { credentials: 'same-origin', cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })

@@ -136,8 +136,17 @@ class TestPodDeliveryV2EndToEnd(unittest.TestCase):
         claim_resp = self.http.post(f"/courier/bursa/{order_id}/claim", follow_redirects=False)
         self.assertEqual(claim_resp.status_code, 303)
 
-        pickup_resp = self.http.get(
+        # GET /delivery-scan/pickup harus render halaman konfirmasi aman (200) TANPA memutasi state;
+        # mutasi hanya terjadi via POST /delivery-scan/pickup!
+        pickup_page = self.http.get(
             f"/delivery-scan/pickup/{order_id}?pin={pickup_pin}",
+            follow_redirects=False,
+        )
+        self.assertEqual(pickup_page.status_code, 200)
+        self.assertIn("Konfirmasi Ambil Pesanan", pickup_page.text)
+        pickup_resp = self.http.post(
+            f"/delivery-scan/pickup/{order_id}",
+            data={"pin": pickup_pin},
             follow_redirects=False,
         )
         self.assertEqual(pickup_resp.status_code, 303)
@@ -145,10 +154,12 @@ class TestPodDeliveryV2EndToEnd(unittest.TestCase):
         self.assertEqual(c_qr.status_code, 200)
         self.assertIn(f"/delivery-scan/confirm/{order_id}?pin={delivery_pin}", c_qr.text)
 
-        # 5) Customer konfirmasi terima makanan via QR Scan 1-Klik (Handshake 2 -> COMPLETED + $POD!)
+        # 5) Customer konfirmasi terima makanan via QR Scan POST (Handshake 2 -> COMPLETED + $POD!)
         self.http.post("/logout", follow_redirects=False)
         self.http.post("/login", data={"handle": "082222333344", "password": "password123"}, follow_redirects=False)
-        conf = self.http.get(f"/delivery-scan/confirm/{order_id}?pin={delivery_pin}")
+        conf_page = self.http.get(f"/delivery-scan/confirm/{order_id}?pin={delivery_pin}")
+        self.assertEqual(conf_page.status_code, 200)
+        conf = self.http.post(f"/delivery-scan/confirm/{order_id}", data={"pin": delivery_pin})
         self.assertEqual(conf.status_code, 200, conf.text)
         self.assertIn("QR Handshake 2 sukses!", conf.text)
         orders_after = self.http.get("/api/customer/delivery-orders").json()["orders"]
@@ -287,6 +298,206 @@ class TestPodDeliveryV2EndToEnd(unittest.TestCase):
         self.assertIn("Dompet Rupiah Kurir", k_page.text)
         self.assertIn("GoPay · 083333000033", k_page.text)
         self.assertIn('id="recovery-code-banner"', k_page.text)
+
+    def test_midtrans_qris_webhook_sha512_hide_unpaid_and_auto_refund(self):
+        import hashlib
+        from unittest.mock import patch
+        from pod_core import midtrans_client
+
+        # Setup Warung & Pembeli
+        self.http.post("/register", data={
+            "full_name": "Warung QRIS", "username_or_phone": "081199887766",
+            "role": "merchant", "shop_name": "Warung QRIS", "password": "password123",
+            "address": "Jl. Sudirman 1", "lat": "-6.2000", "lng": "106.8000",
+        }, follow_redirects=False)
+        self.http.post("/merchant/menu/add", data={"name": "Bakso Spesial", "price_idr": "20000"}, follow_redirects=False)
+        m_user = next(u for u in pod_service.list_users(self.db) if u["handle"] == "081199887766")
+        merchant = pod_service.get_merchant_for_user(self.db, m_user["id"])
+        menu_id = delivery_service.list_menu_items(self.db, merchant["id"])[0]["id"]
+
+        self.http.post("/logout", follow_redirects=False)
+        self.http.post("/register", data={
+            "full_name": "Pembeli QRIS", "username_or_phone": "082299887766",
+            "role": "customer", "password": "password123",
+            "address": "Jl. Thamrin 2", "lat": "-6.2050", "lng": "106.8000",
+        }, follow_redirects=False)
+
+        fake_key = "SB-Mid-server-UNITTESTKEY"
+        with patch.object(midtrans_client, "is_configured", return_value=True), \
+             patch.object(midtrans_client, "get_midtrans_config", return_value={
+                 "mode": "sandbox", "is_sandbox": True, "configured": True,
+                 "server_key": fake_key, "client_key": "SB-Mid-client-TEST", "api_base": "https://api.sandbox.midtrans.com",
+             }), \
+             patch.object(midtrans_client, "charge_qris", return_value={
+                 "ok": True, "provider": "MIDTRANS", "mode": "sandbox",
+                 "transaction_id": "tx-mid-001", "qr_url": "https://api.sandbox.midtrans.com/v2/qris/tx-mid-001/qr-code",
+                 "qr_string": "000201010212...", "transaction_status": "pending",
+             }), \
+             patch.object(midtrans_client, "refund_order", return_value={"ok": True, "refund_status": "refund"}) as mock_refund:
+
+            # 1) Checkout QRIS -> status AWAITING_PAYMENT & TIDAK tampil di antrean warung sebelum lunas!
+            co = self.http.post("/api/delivery/orders", json={
+                "merchant_id": merchant["id"], "items": [{"menu_item_id": menu_id, "qty": 1}],
+                "fulfillment_type": "PICKUP", "payment_method": "QRIS_DIRECT",
+            })
+            self.assertEqual(co.status_code, 200, co.text)
+            order = co.json()["order"]
+            self.assertEqual(order["payment_status"], "AWAITING_PAYMENT")
+            self.assertEqual(len(delivery_service.list_merchant_delivery_orders(self.db, merchant["id"])), 0)
+
+            # 2) Webhook palsu (signature salah) -> DITOLAK 403!
+            bad_wh = self.http.post("/api/payment/midtrans/webhook", json={
+                "order_id": order["order_code"], "status_code": "200",
+                "gross_amount": "20000.00", "transaction_status": "settlement",
+                "signature_key": "palsu123",
+            })
+            self.assertEqual(bad_wh.status_code, 403)
+
+            # 3) Webhook asli (SHA-512 valid) -> PAID & order langsung muncul di antrean warung!
+            sig = hashlib.sha512(f"{order['order_code']}20020000.00{fake_key}".encode()).hexdigest()
+            good_wh = self.http.post("/api/payment/midtrans/webhook", json={
+                "order_id": order["order_code"], "status_code": "200",
+                "gross_amount": "20000.00", "transaction_status": "settlement",
+                "transaction_id": "tx-mid-001", "signature_key": sig,
+            })
+            self.assertEqual(good_wh.status_code, 200)
+            m_orders = delivery_service.list_merchant_delivery_orders(self.db, merchant["id"])
+            self.assertEqual(len(m_orders), 1)
+            self.assertEqual(m_orders[0]["payment_status"], "PAID")
+
+            # 4) Warung tolak order (mis. stok habis) -> Refund otomatis ke Midtrans terpicu!
+            self.http.post("/logout", follow_redirects=False)
+            self.http.post("/login", data={"handle": "081199887766", "password": "password123"}, follow_redirects=False)
+            rej = self.http.post(f"/merchant/delivery-orders/{order['id']}/reject", data={"reason": "Stok habis"}, follow_redirects=False)
+            self.assertEqual(rej.status_code, 303)
+            self.assertTrue(mock_refund.called)
+            after_rej = delivery_service.list_merchant_delivery_orders(self.db, merchant["id"])[0]
+            self.assertEqual(after_rej["payment_status"], "REFUNDED")
+            self.assertEqual(after_rej["status"], "CANCELLED")
+
+    def test_tahap1_hardening_and_qris_one_click_pod_claim(self):
+        import hashlib
+        from unittest.mock import patch
+        from pod_core import midtrans_client
+
+        # 1) Daftar Warung (lokasi tepat 0.0 km dari pembeli) & Pembeli
+        self.http.post("/register", data={
+            "full_name": "Warung 1-Klik", "username_or_phone": "081155550001",
+            "role": "merchant", "shop_name": "Warung 1-Klik", "password": "password123",
+            "address": "Jl. Merdeka 10", "lat": "-6.2000", "lng": "106.8000",
+        }, follow_redirects=False)
+        self.http.post("/merchant/menu/add", data={"name": "Nasi Rendang", "price_idr": "25.000"}, follow_redirects=False)
+        m_user = next(u for u in pod_service.list_users(self.db) if u["handle"] == "081155550001")
+        merchant = pod_service.get_merchant_for_user(self.db, m_user["id"])
+        menu_id = delivery_service.list_menu_items(self.db, merchant["id"])[0]["id"]
+
+        # Cek sortir 0.0 km berada paling atas
+        stores_0 = delivery_service.list_open_stores_with_menus(self.db, cust_lat=-6.2000, cust_lng=106.8000)
+        self.assertEqual(stores_0[0]["id"], merchant["id"])
+        self.assertEqual(stores_0[0]["distance_km"], 0.0)
+
+        self.http.post("/logout", follow_redirects=False)
+        self.http.post("/register", data={
+            "full_name": "Pembeli 1-Klik", "username_or_phone": "082255550002",
+            "role": "customer", "password": "password123",
+            "address": "Jl. Merdeka 10", "lat": "-6.2000", "lng": "106.8000",
+        }, follow_redirects=False)
+        c_user = next(u for u in pod_service.list_users(self.db) if u["handle"] == "082255550002")
+
+        fake_key = "SB-Mid-server-UNITTEST-1KLIK"
+        with patch.object(midtrans_client, "is_configured", return_value=True), \
+             patch.object(midtrans_client, "get_midtrans_config", return_value={
+                 "mode": "sandbox", "is_sandbox": True, "configured": True,
+                 "server_key": fake_key, "client_key": "SB-Mid-client-TEST",
+                 "qris_acquirer": "gopay", "api_base": "https://api.sandbox.midtrans.com",
+             }), \
+             patch.object(midtrans_client, "charge_qris", return_value={
+                 "ok": True, "provider": "MIDTRANS", "mode": "sandbox",
+                 "transaction_id": "tx-1klik-999", "qr_url": "https://api.sandbox.midtrans.com/v2/qris/tx-1klik-999/qr-code",
+                 "qr_string": "000201010212...", "transaction_status": "pending",
+             }):
+
+            # 2) Checkout QRIS -> AWAITING_PAYMENT; warung TIDAK boleh klik ready sebelum lunas!
+            co = self.http.post("/api/delivery/orders", json={
+                "merchant_id": merchant["id"], "items": [{"menu_item_id": menu_id, "qty": 1}],
+                "fulfillment_type": "PICKUP", "payment_method": "QRIS_DIRECT",
+            })
+            self.assertEqual(co.status_code, 200, co.text)
+            order = co.json()["order"]
+            self.assertEqual(order["payment_status"], "AWAITING_PAYMENT")
+            with self.assertRaises(pod_service.ValidationError):
+                delivery_service.merchant_update_order_status(
+                    self.db, merchant_id=merchant["id"], order_id=order["id"], action="ready"
+                )
+
+            # 3) Webhook dengan nominal salah (gross_amount mismatch) -> DITOLAK 403!
+            bad_amt_sig = hashlib.sha512(f"{order['order_code']}2001000.00{fake_key}".encode()).hexdigest()
+            bad_amt = self.http.post("/api/payment/midtrans/webhook", json={
+                "order_id": order["order_code"], "status_code": "200",
+                "gross_amount": "1000.00", "transaction_status": "settlement",
+                "transaction_id": "tx-1klik-999", "signature_key": bad_amt_sig,
+            })
+            self.assertEqual(bad_amt.status_code, 403)
+
+            # 4) Webhook valid -> PAID -> Warung klik Ready -> Barcode PODPAY disembunyikan di Warung!
+            good_sig = hashlib.sha512(f"{order['order_code']}20025000.00{fake_key}".encode()).hexdigest()
+            good_wh = self.http.post("/api/payment/midtrans/webhook", json={
+                "order_id": order["order_code"], "status_code": "200",
+                "gross_amount": "25000.00", "transaction_status": "settlement",
+                "transaction_id": "tx-1klik-999", "signature_key": good_sig,
+            })
+            self.assertEqual(good_wh.status_code, 200)
+
+            delivery_service.merchant_update_order_status(
+                self.db, merchant_id=merchant["id"], order_id=order["id"], action="ready"
+            )
+
+            # 5) Pembeli klik 1× "Pesanan Diterima & Cairkan $POD" TANPA delivery_pin (QRIS 1-Klik)!
+            c_page = self.http.get("/customer?tab=pesanan")
+            self.assertIn("Pesanan Diterima &amp; Cairkan", c_page.text)
+            conf = self.http.post(
+                f"/customer/delivery-orders/{order['id']}/confirm",
+                data={"delivery_pin": ""},
+            )
+            self.assertEqual(conf.status_code, 200, conf.text)
+            self.assertIn("selesai!", conf.text)
+
+            # Cek $POD langsung cair & double-click kedua ditolak (anti double-mint)!
+            c_sum = pod_service.user_token_summary(self.db, c_user["id"])
+            self.assertGreater(c_sum["tx_confirmed_total"], 0)
+            dup_conf = self.http.post(
+                f"/customer/delivery-orders/{order['id']}/confirm",
+                data={"delivery_pin": ""},
+            )
+            self.assertEqual(dup_conf.status_code, 400)
+
+            # 6) Keamanan P0: /api/explorer tidak bocorkan pickup_pin / claim_code, /api/users tidak bocorkan PII!
+            exp = self.http.get("/api/explorer").json()["blocks"]
+            self.assertTrue(len(exp) >= 1)
+            for b in exp:
+                self.assertNotIn("pickup_pin", b)
+                for cl in b.get("claims", []):
+                    self.assertNotIn("claim_code", cl)
+            pub_users = self.http.get("/api/users").json()["users"]
+            for pu in pub_users:
+                self.assertNotIn("whatsapp_number", pu)
+                self.assertNotIn("default_address", pu)
+                self.assertNotIn("payout_account", pu)
+                self.assertNotIn("wallet_devnet", pu)
+
+            # 7) Keamanan HP Hilang: session_version mencabut cookie sesi lama setelah ganti password!
+            old_cookie = self.http.cookies.get("podpay_session")
+            self.assertIsNotNone(old_cookie)
+            chg = self.http.post("/account/password", data={
+                "current_password": "password123", "new_password": "passwordbaru123",
+            }, follow_redirects=False)
+            self.assertEqual(chg.status_code, 303)
+            # Cookie baru tetap valid
+            self.assertEqual(self.http.get("/api/me").status_code, 200)
+            # Cookie lama (HP hilang) harus ditolak 401!
+            stolen = TestClient(self.http.app)
+            stolen.cookies.set("podpay_session", old_cookie)
+            self.assertEqual(stolen.get("/api/me").status_code, 401)
 
 
 if __name__ == "__main__":

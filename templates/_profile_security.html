@@ -49,6 +49,12 @@
         <label class="block text-[11px] font-bold text-slate-400 mb-1">Alamat Default / Domisili</label>
         <input name="default_address" value="{{ current_user.default_address or '' }}" placeholder="Alamat lengkap &amp; patokan" class="w-full rounded-xl bg-slate-900 border border-white/15 px-3 py-2 text-white" />
       </div>
+      {% if current_user.payout_account %}
+      <div>
+        <label class="block text-[11px] font-bold text-amber-300 mb-1">Konfirmasi Password / PIN Saat Ini (Wajib bila mengubah rekening tujuan)</label>
+        <input name="current_password" type="password" autocomplete="current-password" placeholder="Isi hanya jika mengganti rekening/e-wallet" class="w-full rounded-xl bg-slate-900 border border-amber-400/35 px-3 py-2 text-white" />
+      </div>
+      {% endif %}
       <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs transition">
         Simpan Profil &amp; Rekening
       </button>

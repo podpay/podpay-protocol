@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Konfirmasi QR Handshake · PODPAY{% endblock %}
+{% block content %}
+<div class="min-h-[70vh] flex items-center justify-center px-4 py-8">
+  <div class="w-full max-w-md rounded-3xl bg-[#111A2E] border border-emerald-400/35 p-6 shadow-2xl space-y-5 text-white">
+    <div class="text-center space-y-1.5">
+      <div class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-emerald-500/20 border border-emerald-400/40 text-3xl">
+        {% if step == 'pickup' %}🛵{% else %}📦{% endif %}
+      </div>
+      <p class="text-[11px] font-extrabold uppercase tracking-wider text-emerald-400">
+        {% if step == 'pickup' %}QR Handshake 1 · Ambil Pesanan di Warung{% else %}QR Handshake 2 · Terima Pesanan &amp; Klaim $POD{% endif %}
+      </p>
+      <h1 class="text-xl font-extrabold">Konfirmasi Pesanan #{{ order_id }}</h1>
+      <p class="text-xs text-slate-300">
+        {% if step == 'pickup' %}
+        Pastikan pesanan sudah Anda terima dari warung, lalu klik tombol di bawah untuk mulai pengantaran.
+        {% else %}
+        Pastikan makanan sudah Anda terima dengan baik, lalu klik tombol di bawah untuk menyelesaikan order &amp; mencairkan $POD on-chain.
+        {% endif %}
+      </p>
+    </div>
+
+    <form method="post" action="/delivery-scan/{{ step }}/{{ order_id }}" class="space-y-3">
+      <input type="hidden" name="pin" value="{{ pin }}" />
+      {% if not pin %}
+      <div>
+        <label class="block text-[11px] font-bold text-slate-300 mb-1">Masukkan 4-Digit PIN Handshake</label>
+        <input name="pin_manual" required inputmode="numeric" maxlength="6" placeholder="4 digit PIN"
+               class="w-full rounded-xl bg-slate-950/80 border border-emerald-400/40 px-3 py-2.5 text-center font-mono text-lg tracking-widest text-white" />
+      </div>
+      {% endif %}
+      <button type="submit"
+              class="w-full py-3.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm shadow-lg shadow-emerald-500/25 transition active:scale-95">
+        {% if step == 'pickup' %}✅ Konfirmasi Ambil Pesanan{% else %}✅ Pesanan Diterima &amp; Klaim $POD{% endif %}
+      </button>
+    </form>
+
+    <div class="text-center">
+      <a href="{{ '/courier?tab=antaran' if step == 'pickup' else '/customer?tab=pesanan' }}"
+         class="text-xs text-slate-400 hover:text-white underline">Batal &amp; kembali</a>
+    </div>
+  </div>
+</div>
+{% endblock %}
